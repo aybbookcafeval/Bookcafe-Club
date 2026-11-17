@@ -147,16 +147,98 @@ export const calculateAge = (fechaNacimientoStr) => {
   }
 };
 
+export const RENEWAL_ADVANCE_DAYS = 3;
+
+const parseLocalDate = (dateStr) => {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+export const formatLocalDate = (dateObj) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 /**
- * Verifica si la membresía está activa y vigente a fecha de hoy.
+ * Calcula los días calendario restantes hasta la fecha de vencimiento.
+ * Positivo: días por vencer | 0: vence hoy | Negativo: días vencidos.
  */
-export const checkIsActiveAndValid = (afiliado) => {
-  if (!afiliado || afiliado.estado !== 'activa') return false;
-  if (!afiliado.fechaVencimiento) return false;
+export const getDaysUntilExpiration = (afiliado) => {
+  if (!afiliado?.fechaVencimiento) return null;
+  const expDate = parseLocalDate(afiliado.fechaVencimiento);
+  if (!expDate) return null;
 
   const todayMidnight = new Date();
   todayMidnight.setHours(0, 0, 0, 0);
 
-  const expiration = new Date(afiliado.fechaVencimiento + 'T23:59:59');
-  return expiration >= todayMidnight;
+  return Math.round((expDate.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24));
+};
+
+/**
+ * Verifica si la membresía está activa y vigente a fecha de hoy (incluyendo el día del vencimiento).
+ */
+export const checkIsActiveAndValid = (afiliado) => {
+  if (!afiliado || afiliado.estado !== 'activa') return false;
+  const daysRemaining = getDaysUntilExpiration(afiliado);
+  return daysRemaining !== null && daysRemaining >= 0;
+};
+
+/**
+ * Verifica si el socio está activo pero dentro de la ventana de renovación anticipada (últimos N días).
+ */
+export const isInRenewalWindow = (afiliado, advanceDays = RENEWAL_ADVANCE_DAYS) => {
+  if (!checkIsActiveAndValid(afiliado)) return false;
+  const daysRemaining = getDaysUntilExpiration(afiliado);
+  return daysRemaining !== null && daysRemaining <= advanceDays;
+};
+
+/**
+ * Determina si se permite registrar un pago/renovación para el socio:
+ * - Permitido si está pendiente o vencida.
+ * - Permitido si está activa y faltan <= 3 días para vencer (ventana de renovación anticipada).
+ */
+export const canPayMembership = (afiliado, advanceDays = RENEWAL_ADVANCE_DAYS) => {
+  if (!afiliado) return false;
+  if (!checkIsActiveAndValid(afiliado)) return true;
+  return isInRenewalWindow(afiliado, advanceDays);
+};
+
+/**
+ * Devuelve la fecha (YYYY-MM-DD) a partir de la cual se habilita la renovación anticipada.
+ */
+export const getRenewalWindowStartDate = (afiliado, advanceDays = RENEWAL_ADVANCE_DAYS) => {
+  const expDate = parseLocalDate(afiliado?.fechaVencimiento);
+  if (!expDate) return '';
+  expDate.setDate(expDate.getDate() - advanceDays);
+  return formatLocalDate(expDate);
+};
+
+/**
+ * Calcula la nueva fecha de vencimiento (+ duracionDias).
+ * Si la membresía sigue vigente (renovación anticipada), suma los días sobre la fecha de vencimiento actual.
+ * Si está pendiente o vencida, suma los días desde hoy.
+ */
+export const calculateNextExpirationDate = (afiliado, duracionDias = 30) => {
+  const baseDate = checkIsActiveAndValid(afiliado)
+    ? parseLocalDate(afiliado.fechaVencimiento) || new Date()
+    : new Date();
+  baseDate.setHours(0, 0, 0, 0);
+  baseDate.setDate(baseDate.getDate() + duracionDias);
+  return formatLocalDate(baseDate);
+};
+
+/**
+ * Verifica si el socio ya pagó la cuota única de afiliación / membresía inicial.
+ */
+export const hasPaidMembershipAffiliation = (afiliado) => {
+  if (!afiliado) return false;
+  const hasHistory = Array.isArray(afiliado.historialPagos) && afiliado.historialPagos.length > 0;
+  const hasAmount = (Number(afiliado.montoPagado) || 0) > 0;
+  const hasStartDate = Boolean(afiliado.fechaInicio);
+  const nonPending = afiliado.estado === 'activa' || afiliado.estado === 'vencida';
+  return hasHistory || hasAmount || hasStartDate || nonPending;
 };

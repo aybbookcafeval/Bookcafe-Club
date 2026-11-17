@@ -31,11 +31,18 @@ import {
   Clock,
   Building2,
   MessageCircle,
-  Euro
+  Euro,
+  Tag,
+  Lock
 } from 'lucide-react';
 import { 
   calculateAge, 
   checkIsActiveAndValid, 
+  canPayMembership,
+  isInRenewalWindow,
+  getDaysUntilExpiration,
+  getRenewalWindowStartDate,
+  hasPaidMembershipAffiliation,
   DEFAULT_TASA_DOLAR, 
   DEFAULT_TASA_EURO,
   formatUSD, 
@@ -231,6 +238,15 @@ export default function AdminPanel({
   const totalRecaudadoBsEquivalente = totalRecaudadoUSD * (Number(tasaDolar) || DEFAULT_TASA_DOLAR);
 
   const openPaymentModal = (member) => {
+    // Validación: solo permitir cobro si está pendiente/vencida o faltan <= 3 días para vencer
+    if (!canPayMembership(member)) {
+      const renewalDate = getRenewalWindowStartDate(member);
+      alert(
+        `El socio ${member.nombreNino} (${member.codigo}) ya pagó su membresía y se encuentra ACTIVA hasta el ${member.fechaVencimiento}. La renovación anticipada se habilitará 3 días antes (desde el ${renewalDate}).`
+      );
+      return;
+    }
+
     setSelectedMember(member);
 
     // Buscar el plan de membresía correspondiente para obtener las tarifas
@@ -247,8 +263,8 @@ export default function AdminPanel({
       : (matchedPlan?.precioUSD !== undefined ? Number(matchedPlan.precioUSD) : 10.0);
 
     // Detección automática según historial en la tabla de pagos / socio
-    const previousPayments = Array.isArray(member.historialPagos) ? member.historialPagos.length : 0;
-    const isFirstPayment = previousPayments === 0 && (Number(member.montoPagado) || 0) === 0;
+    const yaPagoAfiliacion = hasPaidMembershipAffiliation(member);
+    const isFirstPayment = !yaPagoAfiliacion;
 
     setIsAutoDetected(true);
 
@@ -270,9 +286,16 @@ export default function AdminPanel({
   };
 
   const handleSelectTipoCobro = (tipo) => {
+    if (!selectedMember) return;
+
+    // Bloquear selección de afiliación única si el socio ya la pagó previamente
+    if (tipo === 'afiliacion' && hasPaidMembershipAffiliation(selectedMember)) {
+      alert('Este socio ya pagó su cuota única de afiliación anteriormente. Solo corresponde el cobro de mensualidad.');
+      return;
+    }
+
     setTipoCobro(tipo);
     setIsAutoDetected(false); // Seleccionado manualmente por el cajero
-    if (!selectedMember) return;
 
     const matchedPlan = (memberships || []).find(
       (m) => m.codigo === selectedMember.planMembresia || m.nombre === selectedMember.planMembresia
@@ -328,6 +351,20 @@ export default function AdminPanel({
     e.preventDefault();
     if (!selectedMember) return;
 
+    if (!canPayMembership(selectedMember)) {
+      const renewalDate = getRenewalWindowStartDate(selectedMember);
+      alert(
+        `El socio ${selectedMember.nombreNino} ya tiene su membresía pagada y vigente hasta el ${selectedMember.fechaVencimiento}. La renovación se habilita 3 días antes (desde el ${renewalDate}).`
+      );
+      closePaymentModal();
+      return;
+    }
+
+    if (tipoCobro === 'afiliacion' && hasPaidMembershipAffiliation(selectedMember)) {
+      alert('Este socio ya pagó la afiliación única anteriormente. Selecciona Renovación Mensual.');
+      return;
+    }
+
     if (isNaN(parsedMontoUSD) || parsedMontoUSD <= 0) {
       alert(`Por favor ingresa un monto válido en ${monedaCobro === 'EUR' ? 'Euros (€ EUR)' : 'Dólares ($ USD)'}.`);
       return;
@@ -359,19 +396,22 @@ export default function AdminPanel({
       return;
     }
 
-    // Actualizar y propagar la tasa editada manualmente a la base de datos
-    if (monedaCobro === 'EUR') {
-      setTasaEuro(parsedModalTasa);
-    } else {
-      setTasaDolar(parsedModalTasa);
-    }
+    // Actualizar y propagar la tasa solo si fue editada manualmente respecto a la tasa activa
+    const previousRate = monedaCobro === 'EUR' ? Number(tasaEuro) : Number(tasaDolar);
+    if (Math.abs(parsedModalTasa - previousRate) > 0.001) {
+      if (monedaCobro === 'EUR') {
+        setTasaEuro(parsedModalTasa);
+      } else {
+        setTasaDolar(parsedModalTasa);
+      }
 
-    if (onUpdateTasa) {
-      onUpdateTasa({
-        tasaUSD: monedaCobro === 'USD' ? parsedModalTasa : tasaDolar,
-        tasaEUR: monedaCobro === 'EUR' ? parsedModalTasa : tasaEuro,
-        fecha: fechaTasas
-      });
+      if (onUpdateTasa) {
+        onUpdateTasa({
+          tasaUSD: monedaCobro === 'USD' ? parsedModalTasa : tasaDolar,
+          tasaEUR: monedaCobro === 'EUR' ? parsedModalTasa : tasaEuro,
+          fecha: fechaTasas || new Date().toISOString().split('T')[0]
+        });
+      }
     }
 
     setIsSubmitting(true);
@@ -646,6 +686,10 @@ export default function AdminPanel({
                   const isActive = checkIsActiveAndValid(af);
                   const isPending = af.estado === 'pendiente';
                   const isExpired = af.estado === 'vencida' || (!isActive && !isPending);
+                  const daysRemaining = getDaysUntilExpiration(af);
+                  const inRenewalWindow = isInRenewalWindow(af);
+                  const canPay = canPayMembership(af);
+                  const renewalStartDate = getRenewalWindowStartDate(af);
                   const age = calculateAge(af.fechaNacimiento);
                   const montoUSDNum = Number(af.montoPagado) || 0;
                   const montoBsEquiv = af.montoBs || montoUSDNum * (af.tasaCambio || Number(tasaDolar) || DEFAULT_TASA_DOLAR);
@@ -703,9 +747,20 @@ export default function AdminPanel({
                       {/* Estado */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         {isActive && (
-                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Activa</span>
+                          <div className="flex flex-col items-start gap-1">
+                            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Activa</span>
+                            </div>
+                            {inRenewalWindow && (
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                                {daysRemaining === 0
+                                  ? 'Vence hoy · Renovable'
+                                  : daysRemaining === 1
+                                  ? 'Vence mañana · Renovable'
+                                  : `Vence en ${daysRemaining} días · Renovable`}
+                              </span>
+                            )}
                           </div>
                         )}
                         {isPending && (
@@ -776,24 +831,32 @@ export default function AdminPanel({
                             <span>Historial</span>
                           </button>
 
-                          {isPending || isExpired ? (
+                          {canPay ? (
                             <button
                               type="button"
                               onClick={() => openPaymentModal(af)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-xs rounded-lg transition-colors shadow-2xs cursor-pointer"
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-white font-bold text-xs rounded-lg transition-colors shadow-2xs cursor-pointer ${
+                                inRenewalWindow
+                                  ? 'bg-amber-600 hover:bg-amber-700 active:bg-amber-800'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800'
+                              }`}
+                              title={
+                                inRenewalWindow
+                                  ? 'Renovación anticipada habilitada (últimos 3 días antes del vencimiento)'
+                                  : 'Registrar cobro de membresía'
+                              }
                             >
                               <CreditCard className="w-3.5 h-3.5" />
-                              <span>Registrar Pago</span>
+                              <span>{inRenewalWindow ? 'Renovar Pago' : 'Registrar Pago'}</span>
                             </button>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => openPaymentModal(af)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 rounded-lg transition-colors cursor-pointer"
-                              title="Renovar anticipadamente"
+                            <span
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg cursor-not-allowed select-none"
+                              title={`Membresía pagada hasta el ${af.fechaVencimiento}. Renovación habilitada desde el ${renewalStartDate} (3 días antes).`}
                             >
-                              <span>Renovar</span>
-                            </button>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Membresía Pagada</span>
+                            </span>
                           )}
                         </div>
                       </td>
@@ -1053,8 +1116,15 @@ export default function AdminPanel({
                   </div>
                 </div>
 
-                <div className="text-xs text-amber-700 pt-1 font-medium border-t border-neutral-200/60">
-                  Estado actual: <span className="uppercase font-bold">{selectedMember.estado}</span>
+                <div className="text-xs text-amber-700 pt-1 font-medium border-t border-neutral-200/60 flex items-center justify-between flex-wrap gap-2">
+                  <span>
+                    Estado actual: <span className="uppercase font-bold">{selectedMember.estado}</span>
+                  </span>
+                  {isInRenewalWindow(selectedMember) && (
+                    <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                      Renovación anticipada · Suma 30 días desde el {selectedMember.fechaVencimiento}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1074,31 +1144,47 @@ export default function AdminPanel({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  {/* Opción 1: Afiliación Inicial */}
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTipoCobro('afiliacion')}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                      tipoCobro === 'afiliacion'
-                        ? 'bg-indigo-50/90 border-indigo-500 shadow-xs ring-2 ring-indigo-500/20'
-                        : 'bg-white border-neutral-200 hover:bg-neutral-50 text-neutral-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <span className="text-2xs font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
-                        ★ 1er Cobro (Afiliación)
-                      </span>
-                      {tipoCobro === 'afiliacion' && (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600" />
-                      )}
-                    </div>
-                    <div className="mt-1 font-black font-mono text-base text-indigo-950">
-                      $ {modalPlanAfiliacion.toFixed(2)} <span className="text-xs font-sans font-normal text-indigo-700">USD</span>
-                    </div>
-                    <div className="text-[11px] text-indigo-800 mt-0.5 leading-snug">
-                      Pago único · Cubre primeros 30 días
-                    </div>
-                  </button>
+                  {/* Opción 1: Afiliación Inicial (Bloqueada si ya fue pagada) */}
+                  {(() => {
+                    const yaPagoAfiliacion = hasPaidMembershipAffiliation(selectedMember);
+                    return (
+                      <button
+                        type="button"
+                        disabled={yaPagoAfiliacion}
+                        onClick={() => handleSelectTipoCobro('afiliacion')}
+                        className={`p-3 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                          yaPagoAfiliacion
+                            ? 'bg-neutral-100 border-neutral-200 text-neutral-400 cursor-not-allowed opacity-70'
+                            : tipoCobro === 'afiliacion'
+                            ? 'bg-indigo-50/90 border-indigo-500 shadow-xs ring-2 ring-indigo-500/20 cursor-pointer'
+                            : 'bg-white border-neutral-200 hover:bg-neutral-50 text-neutral-700 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between w-full gap-1">
+                          <span className={`text-2xs font-extrabold uppercase tracking-wider flex items-center gap-1 ${
+                            yaPagoAfiliacion ? 'text-neutral-500' : 'text-indigo-700'
+                          }`}>
+                            {yaPagoAfiliacion ? <Lock className="w-3 h-3" /> : '★'} 1er Cobro (Afiliación)
+                          </span>
+                          {yaPagoAfiliacion ? (
+                            <span className="text-[10px] font-bold bg-neutral-200 text-neutral-600 px-1.5 py-0.5 rounded">
+                              Ya Pagada
+                            </span>
+                          ) : (
+                            tipoCobro === 'afiliacion' && (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600" />
+                            )
+                          )}
+                        </div>
+                        <div className={`mt-1 font-black font-mono text-base ${yaPagoAfiliacion ? 'text-neutral-500 line-through' : 'text-indigo-950'}`}>
+                          $ {modalPlanAfiliacion.toFixed(2)} <span className="text-xs font-sans font-normal">USD</span>
+                        </div>
+                        <div className="text-[11px] mt-0.5 leading-snug">
+                          {yaPagoAfiliacion ? 'Cuota única ya cancelada' : 'Pago único · Cubre primeros 30 días'}
+                        </div>
+                      </button>
+                    );
+                  })()}
 
                   {/* Opción 2: Renovación Mensual */}
                   <button

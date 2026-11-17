@@ -17,7 +17,8 @@ import {
   Bell,
   Users,
   Settings,
-  RefreshCw
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 import Scanner from './components/Scanner.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
@@ -27,7 +28,12 @@ import { supabase } from './utils/supabaseClient.js';
 import { 
   DEFAULT_MEMBERSHIP_CONFIG,
   DEFAULT_TASA_DOLAR,
-  DEFAULT_TASA_EURO
+  DEFAULT_TASA_EURO,
+  canPayMembership,
+  getRenewalWindowStartDate,
+  calculateNextExpirationDate,
+  formatLocalDate,
+  hasPaidMembershipAffiliation
 } from './utils/memberHelpers.js';
 
 export default function App() {
@@ -95,6 +101,7 @@ export default function App() {
           fecha: p.fecha_pago,
           hora: p.hora_pago ? String(p.hora_pago).substring(0, 5) : '',
           montoUSD: Number(p.monto_usd) || 0,
+          moneda: p.metodo_pago === 'Efectivo €' || p.concepto?.includes('[EUR]') ? 'EUR' : 'USD',
           metodoPago: p.metodo_pago || 'Efectivo $',
           referenciaPago: p.referencia_pago || '',
           numeroFactura: p.numero_factura || '',
@@ -447,16 +454,83 @@ export default function App() {
    * sincroniza con Supabase y emite console.log para el flujo de pagos.
    */
   const handleApprovePayment = async (id, monto, details = {}) => {
-    const today = new Date();
-    const fechaInicioStr = today.toISOString().split('T')[0];
-
-    // Calcular fecha de vencimiento sumando 30 días a la fecha actual
-    const fechaVencimiento = new Date(today);
-    fechaVencimiento.setDate(fechaVencimiento.getDate() + 30);
-    const fechaVencimientoStr = fechaVencimiento.toISOString().split('T')[0];
-
     const existing = afiliados.find((item) => item.id === id);
     if (!existing) return;
+
+    const today = new Date();
+    const fechaInicioStr = formatLocalDate(today);
+
+    // Validación 1: Impedir cobrar si la membresía ya está pagada y aún no entra en los 3 días previos al vencimiento
+    if (!canPayMembership(existing)) {
+      const renewalDate = getRenewalWindowStartDate(existing);
+      setToast({
+        type: 'error',
+        title: 'Membresía Ya Pagada',
+        message: `El socio ${existing.nombreNino} (${existing.codigo}) tiene su membresía vigente hasta el ${existing.fechaVencimiento}. La renovación se habilita 3 días antes (desde el ${renewalDate}).`
+      });
+      return;
+    }
+
+    // Validación 2: Impedir cobrar nuevamente la cuota única de afiliación si ya fue pagada
+    if (details.tipoCobro === 'afiliacion' && hasPaidMembershipAffiliation(existing)) {
+      setToast({
+        type: 'error',
+        title: 'Afiliación Única Ya Pagada',
+        message: `El socio ${existing.nombreNino} (${existing.codigo}) ya pagó su cuota de afiliación inicial. Solo corresponde el cobro de Renovación Mensual.`
+      });
+      return;
+    }
+
+    // Validación 3: Verificación en tiempo real contra Supabase para evitar cobros duplicados entre terminales
+    try {
+      const [{ data: liveSocio, error: liveSocioErr }, { data: livePagos, error: livePagosErr }] = await Promise.all([
+        supabase
+          .from('socios')
+          .select('estado, fecha_inicio, fecha_vencimiento')
+          .eq('id', id)
+          .maybeSingle(),
+        supabase
+          .from('pagos')
+          .select('id, concepto, fecha_pago')
+          .eq('socio_id', id)
+          .limit(1)
+      ]);
+
+      if (!liveSocioErr && liveSocio) {
+        const liveMemberState = {
+          estado: liveSocio.estado,
+          fechaInicio: liveSocio.fecha_inicio,
+          fechaVencimiento: liveSocio.fecha_vencimiento,
+          historialPagos: !livePagosErr && Array.isArray(livePagos) ? livePagos : existing.historialPagos
+        };
+
+        if (!canPayMembership(liveMemberState)) {
+          const renewalDate = getRenewalWindowStartDate(liveMemberState);
+          setToast({
+            type: 'error',
+            title: 'Membresía Ya Pagada en Base de Datos',
+            message: `${existing.nombreNino} (${existing.codigo}) ya está vigente hasta el ${liveSocio.fecha_vencimiento}. La renovación se habilita desde el ${renewalDate}.`
+          });
+          loadFromSupabase();
+          return;
+        }
+
+        if (details.tipoCobro === 'afiliacion' && hasPaidMembershipAffiliation(liveMemberState)) {
+          setToast({
+            type: 'error',
+            title: 'Afiliación Única Ya Registrada',
+            message: `${existing.nombreNino} (${existing.codigo}) ya registra afiliación previa en la base de datos. Selecciona Renovación Mensual.`
+          });
+          loadFromSupabase();
+          return;
+        }
+      }
+    } catch (verifyErr) {
+      console.warn('[Supabase Pre-Payment Verify Warning]', verifyErr);
+    }
+
+    // Calcular nueva fecha de vencimiento (+30 días; si renueva anticipado en los últimos 3 días, suma desde la fecha de vencimiento actual)
+    const fechaVencimientoStr = calculateNextExpirationDate(existing, 30);
 
     const nuevoMontoUSD = (Number(existing.montoPagado) || 0) + Number(monto);
     const now = new Date();
@@ -466,18 +540,24 @@ export default function App() {
       ? details.numeroFactura.trim()
       : `FAC-2026-${Math.floor(100 + Math.random() * 900)}`;
 
+    const monedaCobro = details.moneda || (details.metodo === 'Efectivo €' ? 'EUR' : 'USD');
+    const conceptoBase = details.concepto || 'Cobro de Membresía VIP (30 Días)';
+    const conceptoFinal = monedaCobro === 'EUR' && details.metodo !== 'Efectivo €' && !conceptoBase.includes('[EUR]')
+      ? `${conceptoBase} [EUR]`
+      : conceptoBase;
+
     const newTransaction = {
       id: `TXN-${existing.codigo}-${Date.now().toString(36).substring(3).toUpperCase()}`,
       fecha: fechaInicioStr,
       hora: timeStr,
       montoUSD: Number(monto),
-      moneda: details.moneda || (details.metodo === 'Efectivo €' ? 'EUR' : 'USD'),
+      moneda: monedaCobro,
       metodoPago: details.metodo || 'Efectivo $',
       referenciaPago: details.referencia || 'EFE-CONTADO',
       numeroFactura: facNum,
       tasaCambio: details.tasaCambio || null,
       montoBs: details.montoBs || null,
-      concepto: details.concepto || 'Cobro de Membresía VIP (30 Días)',
+      concepto: conceptoFinal,
       cajero: 'Caja Restaurante Principal'
     };
 
@@ -488,7 +568,7 @@ export default function App() {
       estado: 'activa',
       fechaInicio: fechaInicioStr,
       fechaVencimiento: fechaVencimientoStr,
-      montoPagado: nuevoMontoUSD, // Siempre registrado y almacenado en $ USD
+      montoPagado: nuevoMontoUSD, // Siempre registrado y almacenado en moneda base
       metodoPago: details.metodo || 'Efectivo $',
       referenciaPago: details.referencia || '',
       numeroFactura: facNum,
@@ -497,22 +577,18 @@ export default function App() {
       historialPagos: [newTransaction, ...prevHistory]
     };
 
-    // Actualizar estado en UI inmediatamente
-    setAfiliados((prev) => prev.map((item) => (item.id === id ? updatedMember : item)));
-
-    // 1. Insertar el cobro en la tabla relacional public.pagos vinculada por socio_id
+    // 1. Insertar el cobro en la tabla relacional public.pagos (columnas exactas del esquema)
     const pagoRecord = {
       transaccion_id: newTransaction.id,
       socio_id: id,
       codigo_socio: existing.codigo,
       monto_usd: Number(monto),
-      moneda: details.moneda || (details.metodo === 'Efectivo €' ? 'EUR' : 'USD'),
       metodo_pago: details.metodo || 'Efectivo $',
       referencia_pago: details.referencia || 'EFE-CONTADO',
       numero_factura: facNum,
       tasa_cambio: details.tasaCambio ? Number(details.tasaCambio) : null,
       monto_bs: details.montoBs ? Number(details.montoBs) : null,
-      concepto: details.concepto || 'Cobro de Membresía VIP (30 Días)',
+      concepto: conceptoFinal,
       cajero: 'Caja Restaurante Principal',
       fecha_pago: fechaInicioStr
     };
@@ -520,56 +596,147 @@ export default function App() {
     try {
       const { error: pagoErr } = await supabase.from('pagos').insert(pagoRecord);
       if (pagoErr) {
-        console.warn('[Supabase Pagos Insert Error]', pagoErr.message);
+        console.error('[Supabase Pagos Insert Error]', pagoErr);
+        setToast({
+          type: 'error',
+          title: 'Error al guardar pago en BD',
+          message: `No se pudo registrar el cobro en la tabla pagos: ${pagoErr.message}`
+        });
+        return;
       }
     } catch (e) {
-      console.warn('[Supabase Pagos Insert Exception]', e);
+      console.error('[Supabase Pagos Insert Exception]', e);
+      setToast({
+        type: 'error',
+        title: 'Error de conexión al guardar pago',
+        message: 'Ocurrió un error al conectar con Supabase al registrar el pago.'
+      });
+      return;
     }
+
+    // Actualizar estado en UI tras confirmar inserción en public.pagos
+    setAfiliados((prev) => prev.map((item) => (item.id === id ? updatedMember : item)));
 
     // 2. Actualizar estado y fecha de vencimiento en public.socios
     await syncSocioToSupabase(updatedMember);
 
-    // Simulación de Webhook n8n vía console.log (con datos completos en USD y equivalencia en Bolívares)
+    // 3. Enviar notificación real al Webhook de n8n / WAHA configurado en variables de entorno
+    const paymentWebhookUrl =
+      import.meta.env.VITE_N8N_WEBHOOK_NOTIFICAR_PAGO ||
+      'https://n8n-production-3df787fa.up.railway.app/webhook/notificar-pago-waha';
+
     const n8nPayload = {
       event: 'club_infantil.payment_approved',
       timestamp: new Date().toISOString(),
       source: 'pos_caja_restaurante',
+      // Estructura anidada ($json.data.*)
       data: {
+        transaccion_id: newTransaction.id,
+        transaccionId: newTransaction.id,
+        socio_id: id,
         afiliadoId: id,
         codigo: updatedMember.codigo,
+        codigo_socio: updatedMember.codigo,
+        nombre_nino: updatedMember.nombreNino,
         nombreNino: updatedMember.nombreNino,
+        tutor_nombre: updatedMember.tutorNombre,
         tutorNombre: updatedMember.tutorNombre,
-        tutorCedula: updatedMember.tutorCedula,
-        parentescoTutor: updatedMember.parentescoTutor,
+        tutor_cedula: updatedMember.tutorCedula || null,
+        tutorCedula: updatedMember.tutorCedula || null,
+        parentesco_tutor: updatedMember.parentescoTutor || 'Padre',
+        parentescoTutor: updatedMember.parentescoTutor || 'Padre',
+        tutor_telefono: updatedMember.tutorTelefono,
         tutorTelefono: updatedMember.tutorTelefono,
-        monedaBase: 'USD',
+        plan_membresia: updatedMember.planMembresia || 'Estándar',
+        planMembresia: updatedMember.planMembresia || 'Estándar',
+        tipo_cobro: details.tipoCobro || 'mensualidad',
+        tipoCobro: details.tipoCobro || 'mensualidad',
+        concepto: conceptoFinal,
+        moneda: monedaCobro,
+        monedaBase: monedaCobro,
+        monto_usd: Number(monto),
         montoPagadoUSD: Number(monto),
-        tasaCambioBsUSD: details.tasaCambio || null,
-        montoEquivalenteBs: details.montoBs || null,
+        tasa_cambio: details.tasaCambio ? Number(details.tasaCambio) : null,
+        tasaCambioBs: details.tasaCambio ? Number(details.tasaCambio) : null,
+        monto_bs: details.montoBs ? Number(details.montoBs) : null,
+        montoEquivalenteBs: details.montoBs ? Number(details.montoBs) : null,
+        metodo_pago: details.metodo || 'Efectivo $',
         metodoPago: details.metodo || 'Efectivo $',
-        referenciaPago: details.referencia || 'N/A',
+        referencia_pago: details.referencia || 'EFE-CONTADO',
+        referenciaPago: details.referencia || 'EFE-CONTADO',
+        numero_factura: updatedMember.numeroFactura,
         numeroFactura: updatedMember.numeroFactura,
+        estado: 'activa',
         nuevoEstado: 'activa',
+        fecha_pago: fechaInicioStr,
+        fecha_inicio: fechaInicioStr,
         fechaInicio: fechaInicioStr,
+        fecha_vencimiento: fechaVencimientoStr,
         fechaVencimiento: fechaVencimientoStr,
-        duracionDias: 30
-      }
+        duracion_dias: 30,
+        duracionDias: 30,
+        cajero: 'Caja Restaurante Principal'
+      },
+      // Estructura plana en la raíz ($json.*) para acceso directo en n8n
+      transaccion_id: newTransaction.id,
+      socio_id: id,
+      codigo: updatedMember.codigo,
+      codigo_socio: updatedMember.codigo,
+      nombre_nino: updatedMember.nombreNino,
+      tutor_nombre: updatedMember.tutorNombre,
+      tutor_cedula: updatedMember.tutorCedula || null,
+      parentesco_tutor: updatedMember.parentescoTutor || 'Padre',
+      tutor_telefono: updatedMember.tutorTelefono,
+      plan_membresia: updatedMember.planMembresia || 'Estándar',
+      tipo_cobro: details.tipoCobro || 'mensualidad',
+      concepto: conceptoFinal,
+      moneda: monedaCobro,
+      monto_usd: Number(monto),
+      tasa_cambio: details.tasaCambio ? Number(details.tasaCambio) : null,
+      monto_bs: details.montoBs ? Number(details.montoBs) : null,
+      metodo_pago: details.metodo || 'Efectivo $',
+      referencia_pago: details.referencia || 'EFE-CONTADO',
+      numero_factura: updatedMember.numeroFactura,
+      estado: 'activa',
+      fecha_pago: fechaInicioStr,
+      fecha_inicio: fechaInicioStr,
+      fecha_vencimiento: fechaVencimientoStr,
+      duracion_dias: 30
     };
 
     console.log(
-      '%c[Webhook n8n - POST https://n8n.webhook.internal/club-infantil/pago-aprobado]',
+      '%c[Webhook n8n - POST ' + paymentWebhookUrl + ']',
       'color: #10b981; font-weight: bold; font-size: 12px;',
       n8nPayload
     );
 
+    try {
+      fetch(paymentWebhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(n8nPayload)
+      })
+        .then((res) => {
+          console.log('[Webhook n8n - Notificar Pago WAHA] Respuesta recibida HTTP status:', res.status);
+        })
+        .catch((err) => {
+          console.warn('[Webhook n8n - Notificar Pago WAHA] Aviso de envío a webhook:', err.message);
+        });
+    } catch (err) {
+      console.warn('[Webhook n8n - Notificar Pago WAHA Exception]', err);
+    }
+
+    const simboloMoneda = monedaCobro === 'EUR' ? '€' : '$';
     const detalleBs = details.montoBs 
       ? ` (Equivalente: Bs. ${Number(details.montoBs).toLocaleString('es-VE', { minimumFractionDigits: 2 })} a tasa Bs. ${Number(details.tasaCambio).toFixed(2)})`
       : '';
 
     setToast({
       type: 'success',
-      title: 'Pago Registrado en Dólares ($ USD)',
-      message: `Cobro de $ ${Number(monto).toFixed(2)} USD vía ${details.metodo || 'Efectivo'}${detalleBs}${details.referencia ? ' [Ref: ' + details.referencia + ']' : ''} registrado para ${updatedMember.nombreNino}. Membresía activa hasta el ${fechaVencimientoStr}.`
+      title: `Pago Registrado en ${monedaCobro === 'EUR' ? 'Euros (€ EUR)' : 'Dólares ($ USD)'}`,
+      message: `Cobro de ${simboloMoneda} ${Number(monto).toFixed(2)} ${monedaCobro} vía ${details.metodo || 'Efectivo'}${detalleBs}${details.referencia ? ' [Ref: ' + details.referencia + ']' : ''} registrado para ${updatedMember.nombreNino} y notificado a WAHA/n8n. Vigente hasta el ${fechaVencimientoStr}.`
     });
   };
 
@@ -610,7 +777,9 @@ export default function App() {
 
     // Si es un nuevo miembro, enviar el payload al Webhook de n8n configurado en variables de entorno
     if (isNew) {
-      const webhookUrl = import.meta.env.VITE_N8N_WEBHOOK_CREAR_SOCIO || 'https://aybbookcafe.app.n8n.cloud/webhook/crear-nuevo-socio';
+      const webhookUrl =
+        import.meta.env.VITE_N8N_WEBHOOK_CREAR_SOCIO ||
+        'https://n8n-production-3df787fa.up.railway.app/webhook/crear-nuevo-socio';
 
       const matchedMem = (memberships || []).find(
         (m) => m.id === finalizedMember.membresiaId || m.codigo === finalizedMember.planMembresia || m.nombre === finalizedMember.planMembresia
@@ -914,6 +1083,8 @@ export default function App() {
               ? 'border-emerald-300 text-neutral-900' 
               : toast.type === 'webhook'
               ? 'border-indigo-300 text-neutral-900'
+              : toast.type === 'error'
+              ? 'border-rose-300 text-neutral-900'
               : 'border-neutral-300 text-neutral-900'
           }`}>
             <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
@@ -921,9 +1092,11 @@ export default function App() {
                 ? 'bg-emerald-100 text-emerald-700'
                 : toast.type === 'webhook'
                 ? 'bg-indigo-100 text-indigo-700'
+                : toast.type === 'error'
+                ? 'bg-rose-100 text-rose-700'
                 : 'bg-neutral-100 text-neutral-700'
             }`}>
-              {toast.type === 'webhook' ? <Webhook className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
+              {toast.type === 'webhook' ? <Webhook className="w-4 h-4" /> : toast.type === 'error' ? <AlertTriangle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
             </div>
             <div className="flex-1 pr-2">
               <div className="text-xs font-bold text-neutral-900">{toast.title}</div>

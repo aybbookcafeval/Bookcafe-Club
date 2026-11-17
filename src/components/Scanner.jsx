@@ -22,7 +22,7 @@ import {
   RefreshCw,
   ArrowRight
 } from 'lucide-react';
-import { isBirthdayThisMonth, calculateAge, checkIsActiveAndValid, getKidAvatar } from '../utils/memberHelpers.js';
+import { isBirthdayThisMonth, calculateAge, checkIsActiveAndValid, isInRenewalWindow, getDaysUntilExpiration, getKidAvatar } from '../utils/memberHelpers.js';
 
 export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile }) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -60,6 +60,8 @@ export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile 
   };
 
   const isActive = searchedMember ? checkIsActiveAndValid(searchedMember) : false;
+  const inRenewalWindow = searchedMember ? isInRenewalWindow(searchedMember) : false;
+  const daysRemaining = searchedMember ? getDaysUntilExpiration(searchedMember) : null;
   const isPending = searchedMember && searchedMember.estado === 'pendiente';
   const isExpired = searchedMember && (searchedMember.estado === 'vencida' || (!isActive && !isPending));
   const isBirthday = searchedMember ? isBirthdayThisMonth(searchedMember.fechaNacimiento) : false;
@@ -251,6 +253,29 @@ export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile 
                     </span>
                   </div>
                 </div>
+
+                {inRenewalWindow && (
+                  <div className="bg-amber-400/20 border border-amber-300/40 rounded-xl p-3.5 text-xs text-amber-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <strong className="font-bold text-amber-200">
+                        ⏳ Próxima a vencer ({daysRemaining === 0 ? 'vence hoy' : daysRemaining === 1 ? 'vence mañana' : `vence en ${daysRemaining} días`})
+                      </strong>
+                      <p className="text-white/90 mt-0.5">
+                        El representante ya tiene habilitada la renovación anticipada de su mensualidad en Caja.
+                      </p>
+                    </div>
+                    {onSwitchToCaja && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchToCaja(searchedMember.codigo)}
+                        className="px-3.5 py-2 bg-amber-300 hover:bg-amber-200 text-amber-950 font-bold rounded-lg transition-colors text-xs shrink-0 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span>Renovar en Caja</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Botón de acción rápida para el mesero */}
                 <div className="pt-2 flex flex-col sm:flex-row gap-3">
