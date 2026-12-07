@@ -18,13 +18,17 @@ import {
   Users,
   Settings,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  LogOut,
+  Lock
 } from 'lucide-react';
 import Scanner from './components/Scanner.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
 import ChildProfileCRUD from './components/ChildProfileCRUD.jsx';
 import AdminSettings from './components/AdminSettings.jsx';
-import { supabase } from './utils/supabaseClient.js';
+import LoginScreen from './components/LoginScreen.jsx';
+import { supabase, createEphemeralSupabaseClient } from './utils/supabaseClient.js';
+import { OWNER_BOOTSTRAP_EMAIL } from './utils/authSqlScript.js';
 import { 
   DEFAULT_MEMBERSHIP_CONFIG,
   DEFAULT_TASA_DOLAR,
@@ -62,11 +66,48 @@ export default function App() {
   const [supabaseStatus, setSupabaseStatus] = useState('connecting'); // 'connected' | 'error' | 'connecting'
   const [isLoading, setIsLoading] = useState(true);
 
+  // Estado de Autenticación y Rol (Supabase Auth + perfiles_usuarios)
+  const [authSession, setAuthSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUserProfile, setCurrentUserProfile] = useState(null);
+  const [perfilesTableMissing, setPerfilesTableMissing] = useState(false);
+  const [usersList, setUsersList] = useState([]);
+
+  const isAdmin = Boolean(
+    currentUserProfile &&
+    currentUserProfile.activo !== false &&
+    currentUserProfile.rol === 'admin'
+  );
+
   // Notificaciones flotantes tipo Toast
   const [toast, setToast] = useState(null);
 
-  // Cargar datos reales directamente desde Supabase (socios, pagos, membresias, configuracion)
-  const loadFromSupabase = async () => {
+  // Cargar listado de usuarios (solo Admin)
+  const loadUsersList = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('perfiles_usuarios')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        if (error.code === 'PGRST205' || error.code === '42P01' || error.message?.includes('perfiles_usuarios')) {
+          setPerfilesTableMissing(true);
+        }
+        return;
+      }
+
+      setPerfilesTableMissing(false);
+      if (Array.isArray(data)) {
+        setUsersList(data);
+      }
+    } catch (err) {
+      console.warn('[Supabase Usuarios Error]', err);
+    }
+  };
+
+  // Cargar datos reales directamente desde Supabase (socios, pagos [solo Admin], membresias, tasas_cambio)
+  const loadFromSupabase = async (adminAccess = isAdmin) => {
     try {
       setSupabaseStatus('connecting');
 
@@ -76,14 +117,19 @@ export default function App() {
         .select('*')
         .order('created_at', { ascending: false });
 
-      // 2. Consultar tabla relacional de pagos
-      const { data: pagosData, error: pagosError } = await supabase
-        .from('pagos')
-        .select('*')
-        .order('created_at', { ascending: false });
+      // 2. Consultar tabla relacional de pagos (únicamente cuando el rol es Admin)
+      let pagosData = [];
+      if (adminAccess) {
+        const { data: pagosRows, error: pagosError } = await supabase
+          .from('pagos')
+          .select('*')
+          .order('created_at', { ascending: false });
 
-      if (pagosError) {
-        console.warn('[Supabase Pagos Error]', pagosError.message);
+        if (pagosError) {
+          console.warn('[Supabase Pagos Error]', pagosError.message);
+        } else if (Array.isArray(pagosRows)) {
+          pagosData = pagosRows;
+        }
       }
 
       // Agrupar los pagos por socio_id (clave foránea)
@@ -219,30 +265,151 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    loadFromSupabase();
+  // Resolver perfil y rol del usuario autenticado
+  const resolveUserProfileAndLoad = async (session) => {
+    if (!session?.user) {
+      setCurrentUserProfile(null);
+      setUsersList([]);
+      setAfiliados([]);
+      setAuthLoading(false);
+      return;
+    }
 
-    // Suscripción en tiempo real a las tablas de socios, pagos y tasas_cambio
+    const userEmail = (session.user.email || '').trim().toLowerCase();
+    const fallbackNombre = session.user.user_metadata?.nombre || userEmail.split('@')[0] || 'Usuario';
+    const isBootstrapOwner = userEmail === OWNER_BOOTSTRAP_EMAIL.toLowerCase();
+
+    try {
+      const { data: profileByUid, error: uidErr } = await supabase
+        .from('perfiles_usuarios')
+        .select('*')
+        .eq('auth_user_id', session.user.id)
+        .maybeSingle();
+
+      if (uidErr && (uidErr.code === 'PGRST205' || uidErr.code === '42P01' || uidErr.message?.includes('perfiles_usuarios'))) {
+        setPerfilesTableMissing(true);
+        const tempProfile = {
+          id: session.user.id,
+          auth_user_id: session.user.id,
+          email: userEmail,
+          nombre: fallbackNombre,
+          rol: isBootstrapOwner ? 'admin' : 'user',
+          activo: true
+        };
+        setCurrentUserProfile(tempProfile);
+        setAuthLoading(false);
+        await loadFromSupabase(tempProfile.rol === 'admin');
+        return;
+      }
+
+      let resolvedProfile = profileByUid;
+
+      if (!resolvedProfile && userEmail) {
+        const { data: profileByEmail } = await supabase
+          .from('perfiles_usuarios')
+          .select('*')
+          .ilike('email', userEmail)
+          .maybeSingle();
+        resolvedProfile = profileByEmail || null;
+      }
+
+      if (!resolvedProfile) {
+        resolvedProfile = {
+          id: session.user.id,
+          auth_user_id: session.user.id,
+          email: userEmail,
+          nombre: fallbackNombre,
+          rol: isBootstrapOwner ? 'admin' : 'user',
+          activo: true
+        };
+      }
+
+      setPerfilesTableMissing(false);
+      setCurrentUserProfile(resolvedProfile);
+      setAuthLoading(false);
+
+      if (resolvedProfile.activo !== false) {
+        const adminAccess = resolvedProfile.rol === 'admin';
+        await loadFromSupabase(adminAccess);
+        if (adminAccess) {
+          await loadUsersList();
+        } else {
+          setUsersList([]);
+        }
+      }
+    } catch (err) {
+      console.warn('[Supabase Auth Profile Exception]', err);
+      const safeProfile = {
+        id: session.user.id,
+        auth_user_id: session.user.id,
+        email: userEmail,
+        nombre: fallbackNombre,
+        rol: isBootstrapOwner ? 'admin' : 'user',
+        activo: true
+      };
+      setCurrentUserProfile(safeProfile);
+      setAuthLoading(false);
+      await loadFromSupabase(safeProfile.rol === 'admin');
+    }
+  };
+
+  useEffect(() => {
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!mounted) return;
+      setAuthSession(session || null);
+      resolveUserProfileAndLoad(session || null);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return;
+      setAuthSession(session || null);
+      resolveUserProfileAndLoad(session || null);
+    });
+
+    return () => {
+      mounted = false;
+      authListener?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  // Redirigir automáticamente si el usuario no es Admin e intenta estar en Caja o Configuración
+  useEffect(() => {
+    if (!isAdmin && (activeTab === 'admin' || activeTab === 'config')) {
+      setActiveTab('scanner');
+    }
+  }, [isAdmin, activeTab]);
+
+  // Suscripción en tiempo real activa únicamente con sesión autenticada
+  useEffect(() => {
+    if (!authSession?.user || currentUserProfile?.activo === false) return;
+
+    const adminAccess = currentUserProfile?.rol === 'admin';
     const realTimeChannel = supabase
       .channel('db-realtime-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'socios' }, () => {
-        loadFromSupabase();
+        loadFromSupabase(adminAccess);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos' }, () => {
-        loadFromSupabase();
+        if (adminAccess) loadFromSupabase(true);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tasas_cambio' }, () => {
-        loadFromSupabase();
+        loadFromSupabase(adminAccess);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles_usuarios' }, () => {
+        resolveUserProfileAndLoad(authSession);
       })
       .subscribe();
 
     return () => {
       supabase.removeChannel(realTimeChannel);
     };
-  }, []);
+  }, [authSession?.user?.id, currentUserProfile?.rol, currentUserProfile?.activo]);
 
-  // Función para sincronizar un socio en Supabase
+  // Función para sincronizar un socio en Supabase (solo Admin)
   const syncSocioToSupabase = async (member) => {
+    if (!isAdmin) return;
     try {
       const isValidUUID = member.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(member.id);
       const socioId = isValidUUID ? member.id : crypto.randomUUID();
@@ -283,6 +450,14 @@ export default function App() {
   };
 
   const handleSaveMemberships = async (newMemberships) => {
+    if (!isAdmin) {
+      setToast({
+        type: 'error',
+        title: 'Acceso Restringido',
+        message: 'Solo los administradores pueden modificar los planes de membresía.'
+      });
+      return;
+    }
     setMemberships(newMemberships);
     try {
       for (const m of newMemberships) {
@@ -378,6 +553,14 @@ export default function App() {
   };
 
   const handleUpdateTasa = async (params) => {
+    if (!isAdmin) {
+      setToast({
+        type: 'error',
+        title: 'Acceso Restringido',
+        message: 'Solo los administradores pueden actualizar las tasas de cambio.'
+      });
+      return;
+    }
     const todayStr = new Date().toISOString().split('T')[0];
     let newUSD = tasaDolar;
     let newEUR = tasaEuro;
@@ -454,6 +637,14 @@ export default function App() {
    * sincroniza con Supabase y emite console.log para el flujo de pagos.
    */
   const handleApprovePayment = async (id, monto, details = {}) => {
+    if (!isAdmin) {
+      setToast({
+        type: 'error',
+        title: 'Acceso Restringido',
+        message: 'Tu rol User es de solo lectura. Únicamente un Admin puede registrar pagos en caja.'
+      });
+      return;
+    }
     const existing = afiliados.find((item) => item.id === id);
     if (!existing) return;
 
@@ -744,6 +935,7 @@ export default function App() {
    * Navega desde el Scanner a Caja con el código preseleccionado
    */
   const handleSwitchToCaja = (code) => {
+    if (!isAdmin) return;
     setTargetCodeForAdmin(code);
     setActiveTab('admin');
   };
@@ -757,9 +949,17 @@ export default function App() {
   };
 
   /**
-   * CRUD: Crear o Actualizar Ficha de Niño directamente en la base de datos
+   * CRUD: Crear o Actualizar Ficha de Niño directamente en la base de datos (Solo Admin)
    */
   const handleSaveMember = async (member, isNew) => {
+    if (!isAdmin) {
+      setToast({
+        type: 'error',
+        title: 'Solo Lectura',
+        message: 'Tu cuenta con rol User no tiene permisos para crear o editar fichas.'
+      });
+      return;
+    }
     const isValidUUID = member.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(member.id);
     const finalizedMember = {
       ...member,
@@ -874,6 +1074,14 @@ export default function App() {
    * CRUD: Eliminar Ficha de Niño directamente en la base de datos
    */
   const handleDeleteMember = async (id) => {
+    if (!isAdmin) {
+      setToast({
+        type: 'error',
+        title: 'Solo Lectura',
+        message: 'Tu cuenta con rol User no tiene permisos para eliminar fichas.'
+      });
+      return;
+    }
     const member = afiliados.find((a) => a.id === id);
     setAfiliados((prev) => prev.filter((item) => item.id !== id));
 
@@ -894,16 +1102,186 @@ export default function App() {
   };
 
   /**
+   * Gestión de Usuarios y Roles (Solo Admin)
+   */
+  const handleCreateOrAuthorizeUser = async ({ email, nombre, password, rol }) => {
+    if (!isAdmin) return { ok: false, message: 'No tienes permisos de administrador.' };
+
+    const cleanEmail = email.trim().toLowerCase();
+    const safeRole = rol === 'admin' ? 'admin' : 'user';
+    let createdAuthUid = null;
+
+    if (password) {
+      const ephemeralClient = createEphemeralSupabaseClient();
+      const { data: signUpData, error: signUpErr } = await ephemeralClient.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: { nombre }
+        }
+      });
+
+      if (signUpErr && !signUpErr.message?.toLowerCase().includes('already registered')) {
+        return { ok: false, message: signUpErr.message };
+      }
+      createdAuthUid = signUpData?.user?.id || null;
+    }
+
+    const upsertPayload = {
+      email: cleanEmail,
+      nombre,
+      rol: safeRole,
+      activo: true,
+      updated_at: new Date().toISOString()
+    };
+    if (createdAuthUid) {
+      upsertPayload.auth_user_id = createdAuthUid;
+    }
+
+    const { error: profileErr } = await supabase
+      .from('perfiles_usuarios')
+      .upsert(upsertPayload, { onConflict: 'email' });
+
+    if (profileErr) {
+      return { ok: false, message: profileErr.message };
+    }
+
+    await loadUsersList();
+    return {
+      ok: true,
+      message: password
+        ? `Usuario ${cleanEmail} creado con rol ${safeRole.toUpperCase()}.`
+        : `Correo ${cleanEmail} pre-autorizado con rol ${safeRole.toUpperCase()}.`
+    };
+  };
+
+  const handleUpdateUserRole = async (userId, newRole) => {
+    if (!isAdmin || userId === currentUserProfile?.id) return;
+    const safeRole = newRole === 'admin' ? 'admin' : 'user';
+
+    const { error } = await supabase
+      .from('perfiles_usuarios')
+      .update({ rol: safeRole, updated_at: new Date().toISOString() })
+      .eq('id', userId);
+
+    if (error) {
+      setToast({ type: 'error', title: 'Error al cambiar rol', message: error.message });
+      return;
+    }
+
+    await loadUsersList();
+    setToast({
+      type: 'success',
+      title: 'Rol Actualizado',
+      message: `El usuario ahora tiene permisos de ${safeRole === 'admin' ? 'Admin (Total)' : 'User (Solo Lectura)'}.`
+    });
+  };
+
+  const handleToggleUserActive = async (userId, newActive) => {
+    if (!isAdmin || userId === currentUserProfile?.id) return;
+
+    const { error } = await supabase
+      .from('perfiles_usuarios')
+      .update({ activo: Boolean(newActive), updated_at: new Date().toISOString() })
+      .eq('id', userId);
+
+    if (error) {
+      setToast({ type: 'error', title: 'Error al actualizar estado', message: error.message });
+      return;
+    }
+
+    await loadUsersList();
+    setToast({
+      type: 'info',
+      title: newActive ? 'Acceso Activado' : 'Acceso Suspendido',
+      message: newActive
+        ? 'El usuario ya puede ingresar nuevamente al sistema.'
+        : 'El acceso del usuario fue suspendido.'
+    });
+  };
+
+  const handleDeleteUserProfile = async (userId, userEmail) => {
+    if (!isAdmin || userId === currentUserProfile?.id) return;
+
+    const { error } = await supabase
+      .from('perfiles_usuarios')
+      .delete()
+      .eq('id', userId);
+
+    if (error) {
+      setToast({ type: 'error', title: 'Error al eliminar usuario', message: error.message });
+      return;
+    }
+
+    await loadUsersList();
+    setToast({
+      type: 'info',
+      title: 'Usuario Eliminado',
+      message: `Se revocó el perfil de ${userEmail || 'usuario'}.`
+    });
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setAuthSession(null);
+    setCurrentUserProfile(null);
+    setUsersList([]);
+    setAfiliados([]);
+    setActiveTab('scanner');
+  };
+
+  /**
    * Refresca los datos en vivo directamente desde Supabase
    */
   const handleRefreshSupabase = async () => {
-    await loadFromSupabase();
+    await loadFromSupabase(isAdmin);
+    if (isAdmin) {
+      await loadUsersList();
+    }
     setToast({
       type: 'success',
       title: 'Sincronizado con Supabase',
       message: 'Los datos de afiliados y membresías se sincronizaron con la base de datos en tiempo real.'
     });
   };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-neutral-100 flex items-center justify-center p-6 text-neutral-700">
+        <div className="bg-white border border-neutral-200 rounded-2xl px-8 py-6 shadow-xs flex items-center gap-3 text-sm font-semibold">
+          <RefreshCw className="w-4 h-4 text-corporate-600 animate-spin" />
+          <span>Verificando sesión y permisos...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authSession) {
+    return <LoginScreen onAuthSuccess={(session) => setAuthSession(session)} />;
+  }
+
+  if (currentUserProfile && currentUserProfile.activo === false) {
+    return (
+      <div className="min-h-screen bg-neutral-100 flex items-center justify-center p-6 text-neutral-900">
+        <div className="max-w-md w-full bg-white border border-neutral-200 rounded-2xl p-8 text-center space-y-4 shadow-xs">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h2 className="text-xl font-bold text-neutral-900">Acceso Suspendido</h2>
+          <p className="text-sm text-neutral-600">
+            La cuenta <span className="font-mono font-semibold text-neutral-900">{currentUserProfile.email}</span> se encuentra desactivada por un administrador.
+          </p>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="w-full py-2.5 px-4 bg-neutral-900 hover:bg-neutral-800 text-white text-sm font-bold rounded-xl transition-colors cursor-pointer"
+          >
+            Cerrar Sesión
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-neutral-100 flex flex-col text-neutral-900 font-sans antialiased selection:bg-emerald-200 selection:text-emerald-900">
@@ -925,8 +1303,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Zona 2: Segmented Navigation Tabs (Meseros vs Caja vs Fichas) */}
-          <nav className="flex items-center gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200 shrink-0">
+          {/* Zona 2: Segmented Navigation Tabs (Filtradas estrictamente por Rol) */}
+          <nav className="flex items-center gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200 shrink-0 overflow-x-auto">
             <button
               type="button"
               onClick={() => {
@@ -943,21 +1321,23 @@ export default function App() {
               <span>Validar con Código</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('admin')}
-              className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
-                activeTab === 'admin'
-                  ? 'bg-white text-corporate-900 shadow-xs'
-                  : 'text-neutral-600 hover:text-neutral-900'
-              }`}
-            >
-              <CreditCard className="w-4 h-4" />
-              <span>Caja (Pagos)</span>
-              {afiliados.filter((a) => a.estado === 'pendiente').length > 0 && (
-                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" title="Hay pagos pendientes" />
-              )}
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                  activeTab === 'admin'
+                    ? 'bg-white text-corporate-900 shadow-xs'
+                    : 'text-neutral-600 hover:text-neutral-900'
+                }`}
+              >
+                <CreditCard className="w-4 h-4" />
+                <span>Caja (Pagos)</span>
+                {afiliados.filter((a) => a.estado === 'pendiente').length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" title="Hay pagos pendientes" />
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -975,45 +1355,70 @@ export default function App() {
               <span>Miembros</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('config')}
-              className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
-                activeTab === 'config'
-                  ? 'bg-white text-corporate-900 shadow-xs'
-                  : 'text-neutral-600 hover:text-neutral-900'
-              }`}
-            >
-              <Settings className="w-4 h-4 text-corporate-700" />
-              <span>Configuración</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('config')}
+                className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                  activeTab === 'config'
+                    ? 'bg-white text-corporate-900 shadow-xs'
+                    : 'text-neutral-600 hover:text-neutral-900'
+                }`}
+              >
+                <Settings className="w-4 h-4 text-corporate-700" />
+                <span>Configuración</span>
+              </button>
+            )}
           </nav>
 
-          {/* Zona 3: Acción primaria / Utilidad */}
-          <div className="hidden sm:flex items-center gap-2 shrink-0">
+          {/* Zona 3: Sesión actual, rol y acción de salida */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden lg:flex items-center gap-2 text-xs text-neutral-600 whitespace-nowrap">
+              <span className="font-semibold text-neutral-900 max-w-[140px] truncate">
+                {currentUserProfile?.nombre || currentUserProfile?.email}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className={isAdmin ? 'font-bold text-corporate-700' : 'font-semibold text-neutral-500'}>
+                {isAdmin ? 'Admin' : 'User (Solo lectura)'}
+              </span>
+            </div>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleRefreshSupabase}
+                title="Sincronizar datos con Supabase"
+                className="hidden sm:flex text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-lg items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="hidden xl:inline">Sincronizar</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleRefreshSupabase}
-              title="Sincronizar datos con Supabase"
-              className="text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+              onClick={handleSignOut}
+              title={`Cerrar sesión (${currentUserProfile?.email || ''})`}
+              className="text-xs font-semibold text-neutral-700 hover:text-rose-700 bg-neutral-100 hover:bg-rose-50 border border-neutral-200 hover:border-rose-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="hidden md:inline">Sincronizar Supabase</span>
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Salir</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Contenido Dinámico según la pestaña activa */}
+      {/* Contenido Dinámico según la pestaña activa y el rol */}
       <main className="flex-1 pb-16">
         {activeTab === 'scanner' && (
           <Scanner 
             afiliados={afiliados} 
-            onSwitchToCaja={handleSwitchToCaja} 
+            onSwitchToCaja={isAdmin ? handleSwitchToCaja : undefined} 
             onViewChildProfile={handleViewChildProfile}
+            isReadOnly={!isAdmin}
           />
         )}
-        {activeTab === 'admin' && (
+        {isAdmin && activeTab === 'admin' && (
           <AdminPanel
             afiliados={afiliados}
             onApprovePayment={handleApprovePayment}
@@ -1029,13 +1434,14 @@ export default function App() {
         {activeTab === 'fichas' && (
           <ChildProfileCRUD
             afiliados={afiliados}
-            onSaveMember={handleSaveMember}
-            onDeleteMember={handleDeleteMember}
-            onOpenPayment={handleSwitchToCaja}
+            onSaveMember={isAdmin ? handleSaveMember : undefined}
+            onDeleteMember={isAdmin ? handleDeleteMember : undefined}
+            onOpenPayment={isAdmin ? handleSwitchToCaja : undefined}
             initialSelectedId={targetIdForFicha}
+            isReadOnly={!isAdmin}
           />
         )}
-        {activeTab === 'config' && (
+        {isAdmin && activeTab === 'config' && (
           <AdminSettings
             memberships={memberships}
             onSaveMemberships={handleSaveMemberships}
@@ -1046,6 +1452,14 @@ export default function App() {
             onUpdateTasa={handleUpdateTasa}
             onRefreshTasas={handleRefreshTasas}
             onShowToast={(t) => setToast(t)}
+            usersList={usersList}
+            currentUserProfile={currentUserProfile}
+            perfilesTableMissing={perfilesTableMissing}
+            onCreateOrAuthorizeUser={handleCreateOrAuthorizeUser}
+            onUpdateUserRole={handleUpdateUserRole}
+            onToggleUserActive={handleToggleUserActive}
+            onDeleteUserProfile={handleDeleteUserProfile}
+            onRefreshUsers={loadUsersList}
           />
         )}
       </main>

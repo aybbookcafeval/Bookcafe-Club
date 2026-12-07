@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { isBirthdayThisMonth, calculateAge, checkIsActiveAndValid, isInRenewalWindow, getDaysUntilExpiration, getKidAvatar } from '../utils/memberHelpers.js';
 
-export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile }) {
+export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile, isReadOnly = false }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [searchedMember, setSearchedMember] = useState(null);
   const [hasSearched, setHasSearched] = useState(false);
@@ -264,7 +264,7 @@ export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile 
                         El representante ya tiene habilitada la renovación anticipada de su mensualidad en Caja.
                       </p>
                     </div>
-                    {onSwitchToCaja && (
+                    {!isReadOnly && onSwitchToCaja && (
                       <button
                         type="button"
                         onClick={() => onSwitchToCaja(searchedMember.codigo)}
@@ -389,16 +389,18 @@ export default function Scanner({ afiliados, onSwitchToCaja, onViewChildProfile 
                   </div>
                 </div>
 
-                {/* Botón de acceso directo a Caja y Ficha */}
+                {/* Botón de acceso directo a Caja (solo Admin) y Ficha */}
                 <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => onSwitchToCaja && onSwitchToCaja(searchedMember.codigo)}
-                    className="w-full sm:w-auto px-5 py-3 bg-white text-neutral-900 font-bold rounded-xl hover:bg-neutral-100 transition-colors shadow-sm text-sm flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <span>Ir a Caja para Registrar Pago</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  {!isReadOnly && onSwitchToCaja && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchToCaja(searchedMember.codigo)}
+                      className="w-full sm:w-auto px-5 py-3 bg-white text-neutral-900 font-bold rounded-xl hover:bg-neutral-100 transition-colors shadow-sm text-sm flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>Ir a Caja para Registrar Pago</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onViewChildProfile && onViewChildProfile(searchedMember.id)}

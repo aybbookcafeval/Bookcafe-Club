@@ -56,7 +56,8 @@ export default function ChildProfileCRUD({
   onSaveMember,
   onDeleteMember,
   onOpenPayment,
-  initialSelectedId = null
+  initialSelectedId = null,
+  isReadOnly = false
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('todos');
@@ -240,6 +241,7 @@ export default function ChildProfileCRUD({
 
   // Abrir Modal de Creación
   const handleOpenCreate = () => {
+    if (isReadOnly) return;
     const defaultAvatar = PRESET_AVATARS[afiliados.length % PRESET_AVATARS.length].url;
 
     setFormData({
@@ -266,6 +268,7 @@ export default function ChildProfileCRUD({
 
   // Abrir Modal de Edición
   const handleOpenEdit = (member) => {
+    if (isReadOnly) return;
     setFormData({
       codigo: member.codigo || '',
       nombreNino: member.nombreNino || '',
@@ -291,6 +294,7 @@ export default function ChildProfileCRUD({
   // Guardar Cambios (Create o Update)
   const handleFormSubmit = (e) => {
     e.preventDefault();
+    if (isReadOnly) return;
     if (!formData.nombreNino.trim() || !formData.tutorNombre.trim() || !formData.tutorTelefono.trim()) {
       alert('Por favor completa todos los campos requeridos (*).');
       return;
@@ -328,7 +332,7 @@ export default function ChildProfileCRUD({
 
   // Confirmar Eliminación
   const handleConfirmDelete = () => {
-    if (!deletingMember) return;
+    if (isReadOnly || !deletingMember) return;
     onDeleteMember(deletingMember.id);
     if (viewingMember && viewingMember.id === deletingMember.id) {
       setViewingMember(null);
@@ -353,14 +357,20 @@ export default function ChildProfileCRUD({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenCreate}
-          className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-corporate-600 hover:bg-corporate-700 active:bg-corporate-800 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer text-sm"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>+ Nuevo Miembro / Afiliar Niño</span>
-        </button>
+        {!isReadOnly ? (
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-corporate-600 hover:bg-corporate-700 active:bg-corporate-800 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer text-sm"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>+ Nuevo Miembro / Afiliar Niño</span>
+          </button>
+        ) : (
+          <span className="text-xs font-semibold text-neutral-500 whitespace-nowrap">
+            Vista de consulta · Solo lectura
+          </span>
+        )}
       </div>
 
       {/* Barra de Búsqueda, Filtros y Modo de Vista */}
@@ -574,23 +584,27 @@ export default function ChildProfileCRUD({
                       <Printer className="w-4 h-4" />
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(af)}
-                      className="p-1.5 text-neutral-600 hover:text-neutral-900 hover:bg-white border border-transparent hover:border-neutral-200 rounded-lg transition-colors cursor-pointer"
-                      title="Editar Ficha"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
+                    {!isReadOnly && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(af)}
+                          className="p-1.5 text-neutral-600 hover:text-neutral-900 hover:bg-white border border-transparent hover:border-neutral-200 rounded-lg transition-colors cursor-pointer"
+                          title="Editar Ficha"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setDeletingMember(af)}
-                      className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg transition-colors cursor-pointer"
-                      title="Eliminar Afiliado"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingMember(af)}
+                          className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg transition-colors cursor-pointer"
+                          title="Eliminar Afiliado"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -706,22 +720,26 @@ export default function ChildProfileCRUD({
                           >
                             <Printer className="w-4 h-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEdit(af)}
-                            className="p-1.5 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-md transition-colors"
-                            title="Editar Datos"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingMember(af)}
-                            className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors"
-                            title="Eliminar"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {!isReadOnly && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(af)}
+                                className="p-1.5 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-md transition-colors"
+                                title="Editar Datos"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingMember(af)}
+                                className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md transition-colors"
+                                title="Eliminar"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -839,22 +857,24 @@ export default function ChildProfileCRUD({
                   </span>
                 </div>
 
-                <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
-                  <span className="text-neutral-400 block text-2xs">Monto Acumulado Pagado ($ USD)</span>
-                  <span className="font-mono font-bold text-neutral-900 text-sm mt-0.5 block">
-                    $ {(Number(viewingMember.montoPagado) || 0).toFixed(2)} USD
-                  </span>
-                  {viewingMember.montoBs ? (
-                    <span className="text-2xs text-emerald-700 font-mono block">
-                      ≈ Bs. {Number(viewingMember.montoBs).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                {!isReadOnly && (
+                  <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
+                    <span className="text-neutral-400 block text-2xs">Monto Acumulado Pagado ($ USD)</span>
+                    <span className="font-mono font-bold text-neutral-900 text-sm mt-0.5 block">
+                      $ {(Number(viewingMember.montoPagado) || 0).toFixed(2)} USD
                     </span>
-                  ) : null}
-                  {viewingMember.metodoPago && (
-                    <span className="text-2xs text-corporate-700 font-semibold block mt-0.5">
-                      {viewingMember.metodoPago} {viewingMember.referenciaPago ? `· Ref: ${viewingMember.referenciaPago}` : ''}
-                    </span>
-                  )}
-                </div>
+                    {viewingMember.montoBs ? (
+                      <span className="text-2xs text-emerald-700 font-mono block">
+                        ≈ Bs. {Number(viewingMember.montoBs).toLocaleString('es-VE', { minimumFractionDigits: 2 })}
+                      </span>
+                    ) : null}
+                    {viewingMember.metodoPago && (
+                      <span className="text-2xs text-corporate-700 font-semibold block mt-0.5">
+                        {viewingMember.metodoPago} {viewingMember.referenciaPago ? `· Ref: ${viewingMember.referenciaPago}` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
                   <span className="text-neutral-400 block text-2xs">Representante Legal</span>
@@ -922,74 +942,82 @@ export default function ChildProfileCRUD({
                 </ul>
               </div>
 
-              {/* HISTORIAL DE PAGOS REGISTRADOS DEL SOCIO */}
-              <div className="bg-neutral-50 border border-neutral-200 rounded-2xl p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-neutral-800">
-                    <History className="w-4 h-4 text-corporate-700" />
-                    <span>Historial de Pagos de este Socio</span>
+              {/* HISTORIAL DE PAGOS REGISTRADOS DEL SOCIO (Solo Admin) */}
+              {!isReadOnly && (
+                <div className="bg-neutral-50 border border-neutral-200 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-neutral-800">
+                      <History className="w-4 h-4 text-corporate-700" />
+                      <span>Historial de Pagos de este Socio</span>
+                    </div>
+                    <span className="font-mono text-2xs font-bold bg-neutral-200 text-neutral-800 px-2 py-0.5 rounded">
+                      {Array.isArray(viewingMember.historialPagos) ? viewingMember.historialPagos.length : 0} cobros
+                    </span>
                   </div>
-                  <span className="font-mono text-2xs font-bold bg-neutral-200 text-neutral-800 px-2 py-0.5 rounded">
-                    {Array.isArray(viewingMember.historialPagos) ? viewingMember.historialPagos.length : 0} cobros
-                  </span>
-                </div>
 
-                {Array.isArray(viewingMember.historialPagos) && viewingMember.historialPagos.length > 0 ? (
-                  <div className="space-y-2 pt-1 max-h-48 overflow-y-auto">
-                    {viewingMember.historialPagos.map((txn) => (
-                      <div
-                        key={txn.id || Math.random()}
-                        className="p-2.5 bg-white border border-neutral-200 rounded-xl flex items-center justify-between gap-2 text-2xs shadow-2xs"
-                      >
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono font-bold text-neutral-900">{txn.fecha}</span>
-                            <span className="font-bold text-corporate-800 bg-corporate-50 px-1.5 py-0.2 rounded border border-corporate-200/50">
-                              {txn.metodoPago}
-                            </span>
-                          </div>
-                          <div className="text-neutral-500 font-mono text-[10px] mt-0.5">
-                            ID: {txn.id} {txn.referenciaPago ? `· Ref: ${txn.referenciaPago}` : ''}
-                          </div>
-                        </div>
-
-                        <div className="text-right flex items-center gap-2">
+                  {Array.isArray(viewingMember.historialPagos) && viewingMember.historialPagos.length > 0 ? (
+                    <div className="space-y-2 pt-1 max-h-48 overflow-y-auto">
+                      {viewingMember.historialPagos.map((txn) => (
+                        <div
+                          key={txn.id || Math.random()}
+                          className="p-2.5 bg-white border border-neutral-200 rounded-xl flex items-center justify-between gap-2 text-2xs shadow-2xs"
+                        >
                           <div>
-                            <div className="font-mono font-bold text-neutral-900">{formatUSD(txn.montoUSD)}</div>
-                            <div className="font-mono text-emerald-700 font-semibold">{txn.montoBs ? formatBs(txn.montoBs) : ''}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-neutral-900">{txn.fecha}</span>
+                              <span className="font-bold text-corporate-800 bg-corporate-50 px-1.5 py-0.2 rounded border border-corporate-200/50">
+                                {txn.metodoPago}
+                              </span>
+                            </div>
+                            <div className="text-neutral-500 font-mono text-[10px] mt-0.5">
+                              ID: {txn.id} {txn.referenciaPago ? `· Ref: ${txn.referenciaPago}` : ''}
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedReceipt({ transaction: txn, member: viewingMember })}
-                            className="p-1.5 bg-neutral-900 hover:bg-neutral-800 text-white rounded-lg transition-colors cursor-pointer"
-                            title="Ver Comprobante de Pago"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                          </button>
+
+                          <div className="text-right flex items-center gap-2">
+                            <div>
+                              <div className="font-mono font-bold text-neutral-900">{formatUSD(txn.montoUSD)}</div>
+                              <div className="font-mono text-emerald-700 font-semibold">{txn.montoBs ? formatBs(txn.montoBs) : ''}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedReceipt({ transaction: txn, member: viewingMember })}
+                              className="p-1.5 bg-neutral-900 hover:bg-neutral-800 text-white rounded-lg transition-colors cursor-pointer"
+                              title="Ver Comprobante de Pago"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-2xs text-neutral-400 italic">Sin historial de pagos registrado.</p>
-                )}
-              </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-2xs text-neutral-400 italic">Sin historial de pagos registrado.</p>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Footer con Acciones CRUD directas y Botón de Imprimir Carnet */}
+            {/* Footer con Acciones CRUD directas (solo Admin) y Botón de Imprimir Carnet */}
             <div className="p-4 bg-neutral-50 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const m = viewingMember;
-                  setViewingMember(null);
-                  setDeletingMember(m);
-                }}
-                className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Eliminar</span>
-              </button>
+              {!isReadOnly ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const m = viewingMember;
+                    setViewingMember(null);
+                    setDeletingMember(m);
+                  }}
+                  className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar</span>
+                </button>
+              ) : (
+                <span className="text-xs text-neutral-500 font-medium">
+                  Ficha de consulta · Solo lectura
+                </span>
+              )}
 
               <div className="flex items-center gap-2 flex-wrap">
                 {/* BOTÓN REQUERIDO: IMPRIMIR CARNET / EXPORTAR PDF */}
@@ -1002,18 +1030,20 @@ export default function ChildProfileCRUD({
                   <span>Imprimir Carnet / PDF</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const m = viewingMember;
-                    setViewingMember(null);
-                    handleOpenEdit(m);
-                  }}
-                  className="px-4 py-2 bg-white border border-neutral-300 text-neutral-800 font-bold rounded-xl text-xs hover:bg-neutral-100 transition-colors cursor-pointer flex items-center gap-1.5"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Editar Ficha</span>
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const m = viewingMember;
+                      setViewingMember(null);
+                      handleOpenEdit(m);
+                    }}
+                    className="px-4 py-2 bg-white border border-neutral-300 text-neutral-800 font-bold rounded-xl text-xs hover:bg-neutral-100 transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Editar Ficha</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

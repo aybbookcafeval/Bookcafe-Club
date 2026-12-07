@@ -27,6 +27,7 @@ import {
   Clock,
   AlertTriangle
 } from 'lucide-react';
+import UserRolesManager from './UserRolesManager.jsx';
 
 export default function AdminSettings({
   memberships = [],
@@ -37,7 +38,15 @@ export default function AdminSettings({
   historialTasas = [],
   onUpdateTasa,
   onRefreshTasas,
-  onShowToast
+  onShowToast,
+  usersList = [],
+  currentUserProfile = null,
+  perfilesTableMissing = false,
+  onCreateOrAuthorizeUser,
+  onUpdateUserRole,
+  onToggleUserActive,
+  onDeleteUserProfile,
+  onRefreshUsers
 }) {
   // Estado local para la membresía seleccionada para edición o creación
   const [editingPlan, setEditingPlan] = useState(null); // null, or plan object
@@ -898,6 +907,20 @@ export default function AdminSettings({
           </div>
         )}
       </div>
+
+      {/* ========================================================
+          SECCIÓN DE GESTIÓN DE USUARIOS Y ROLES (ADMIN / USER)
+          ======================================================== */}
+      <UserRolesManager
+        usersList={usersList}
+        currentUserProfile={currentUserProfile}
+        perfilesTableMissing={perfilesTableMissing}
+        onCreateOrAuthorizeUser={onCreateOrAuthorizeUser}
+        onUpdateUserRole={onUpdateUserRole}
+        onToggleUserActive={onToggleUserActive}
+        onDeleteUserProfile={onDeleteUserProfile}
+        onRefreshUsers={onRefreshUsers}
+      />
 
       {/* ========================================================
           MODAL DE EDICIÓN / CREACIÓN DE MEMBRESÍA
