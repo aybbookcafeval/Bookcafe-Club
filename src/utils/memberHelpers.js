@@ -128,13 +128,17 @@ export const isBirthdayThisMonth = (fechaNacimientoStr) => {
   return false;
 };
 
+export const MAX_CLUB_AGE = 12;
+
 /**
- * Calcula la edad a partir de la fecha de nacimiento.
+ * Calcula la edad a partir de la fecha de nacimiento (en zona horaria local).
  */
 export const calculateAge = (fechaNacimientoStr) => {
   if (!fechaNacimientoStr) return null;
   try {
-    const birth = new Date(fechaNacimientoStr);
+    const localBirth = parseLocalDate(fechaNacimientoStr);
+    const birth = localBirth || new Date(fechaNacimientoStr);
+    if (isNaN(birth.getTime())) return null;
     const today = new Date();
     let age = today.getFullYear() - birth.getFullYear();
     const m = today.getMonth() - birth.getMonth();
@@ -145,6 +149,35 @@ export const calculateAge = (fechaNacimientoStr) => {
   } catch {
     return null;
   }
+};
+
+/**
+ * Norma del Club Infantil: la inscripción aplica únicamente para niños de hasta 12 años (0 a 12).
+ */
+export const isAgeEligibleForClub = (fechaNacimientoStr) => {
+  const age = calculateAge(fechaNacimientoStr);
+  if (age === null) {
+    return {
+      eligible: false,
+      age: null,
+      reason: 'Ingresa una fecha de nacimiento válida.'
+    };
+  }
+  if (age < 0) {
+    return {
+      eligible: false,
+      age,
+      reason: 'La fecha de nacimiento no puede ser posterior al día de hoy.'
+    };
+  }
+  if (age > MAX_CLUB_AGE) {
+    return {
+      eligible: false,
+      age,
+      reason: `La inscripción al Club Infantil es únicamente para niños de hasta ${MAX_CLUB_AGE} años (edad calculada: ${age} años).`
+    };
+  }
+  return { eligible: true, age };
 };
 
 export const RENEWAL_ADVANCE_DAYS = 3;

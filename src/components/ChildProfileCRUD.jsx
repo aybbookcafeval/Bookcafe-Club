@@ -42,6 +42,9 @@ import {
 import { 
   isBirthdayThisMonth, 
   calculateAge, 
+  MAX_CLUB_AGE,
+  isAgeEligibleForClub,
+  formatLocalDate,
   checkIsActiveAndValid,
   getKidAvatar,
   PRESET_AVATARS,
@@ -80,6 +83,7 @@ export default function ChildProfileCRUD({
   // Modal para Crear / Editar Ficha
   const [editingMember, setEditingMember] = useState(null);
   const [isNewMember, setIsNewMember] = useState(false);
+  const [formError, setFormError] = useState('');
 
   // Modal de confirmación para eliminar
   const [deletingMember, setDeletingMember] = useState(null);
@@ -262,6 +266,7 @@ export default function ChildProfileCRUD({
       alergias: 'Ninguna',
       notas: ''
     });
+    setFormError('');
     setIsNewMember(true);
     setEditingMember({});
   };
@@ -287,6 +292,7 @@ export default function ChildProfileCRUD({
       alergias: member.alergias || 'Ninguna',
       notas: member.notas || ''
     });
+    setFormError('');
     setIsNewMember(false);
     setEditingMember(member);
   };
@@ -295,9 +301,20 @@ export default function ChildProfileCRUD({
   const handleFormSubmit = (e) => {
     e.preventDefault();
     if (isReadOnly) return;
+    setFormError('');
+
     if (!formData.nombreNino.trim() || !formData.tutorNombre.trim() || !formData.tutorTelefono.trim()) {
-      alert('Por favor completa todos los campos requeridos (*).');
+      setFormError('Por favor completa todos los campos requeridos (*).');
       return;
+    }
+
+    const birthDateChanged = !isNewMember && formData.fechaNacimiento !== (editingMember?.fechaNacimiento || '');
+    if (isNewMember || birthDateChanged) {
+      const ageCheck = isAgeEligibleForClub(formData.fechaNacimiento);
+      if (!ageCheck.eligible) {
+        setFormError(ageCheck.reason);
+        return;
+      }
     }
 
     const payload = {
@@ -1085,6 +1102,15 @@ export default function ChildProfileCRUD({
 
             {/* Formulario */}
             <form onSubmit={handleFormSubmit} className="p-6 overflow-y-auto space-y-4 text-xs">
+              {formError && (
+                <div
+                  role="alert"
+                  className="p-3.5 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl flex items-start gap-2.5 text-xs font-semibold"
+                >
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
               
               {/* CAPTURA O SUBIDA EXCLUSIVA DE FOTO DE PERFIL DEL NIÑO */}
               <div className="bg-neutral-50 border border-neutral-200 rounded-2xl p-4 space-y-3">
@@ -1189,18 +1215,40 @@ export default function ChildProfileCRUD({
                 {/* Fecha de Nacimiento */}
                 <div>
                   <label className="block font-bold text-neutral-700 mb-1 uppercase tracking-wide text-2xs">
-                    Fecha de Nacimiento *
+                    Fecha de Nacimiento (Hasta {MAX_CLUB_AGE} años) *
                   </label>
                   <input
                     type="date"
+                    max={formatLocalDate(new Date())}
                     value={formData.fechaNacimiento}
-                    onChange={(e) => setFormData({ ...formData, fechaNacimiento: e.target.value })}
+                    onChange={(e) => {
+                      setFormError('');
+                      setFormData({ ...formData, fechaNacimiento: e.target.value });
+                    }}
                     required
-                    className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-xl text-neutral-900 focus:outline-none focus:ring-2 focus:ring-corporate-500"
+                    className={`w-full px-3 py-2 bg-white border rounded-xl text-neutral-900 focus:outline-none focus:ring-2 ${
+                      formData.fechaNacimiento && !isAgeEligibleForClub(formData.fechaNacimiento).eligible && (isNewMember || formData.fechaNacimiento !== (editingMember?.fechaNacimiento || ''))
+                        ? 'border-rose-400 focus:ring-rose-500'
+                        : 'border-neutral-300 focus:ring-corporate-500'
+                    }`}
                   />
-                  {formData.fechaNacimiento && (
-                    <span className="text-2xs text-corporate-700 font-medium mt-1 block">
-                      Edad calculada: {calculateAge(formData.fechaNacimiento)} años
+                  {formData.fechaNacimiento ? (() => {
+                    const check = isAgeEligibleForClub(formData.fechaNacimiento);
+                    if (!check.eligible) {
+                      return (
+                        <span className="text-2xs text-rose-700 font-bold mt-1 block">
+                          {check.reason}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="text-2xs text-emerald-700 font-semibold mt-1 block">
+                        Edad calculada: {check.age} años · Apto para inscripción (máx. {MAX_CLUB_AGE} años)
+                      </span>
+                    );
+                  })() : (
+                    <span className="text-2xs text-neutral-500 mt-1 block">
+                      Norma de inscripción: niños de 0 hasta {MAX_CLUB_AGE} años.
                     </span>
                   )}
                 </div>

@@ -37,6 +37,8 @@ import {
 } from 'lucide-react';
 import { 
   calculateAge, 
+  isAgeEligibleForClub,
+  MAX_CLUB_AGE,
   checkIsActiveAndValid, 
   canPayMembership,
   isInRenewalWindow,
@@ -363,6 +365,13 @@ export default function AdminPanel({
     if (tipoCobro === 'afiliacion' && hasPaidMembershipAffiliation(selectedMember)) {
       alert('Este socio ya pagó la afiliación única anteriormente. Selecciona Renovación Mensual.');
       return;
+    }
+
+    if ((tipoCobro === 'afiliacion' || !hasPaidMembershipAffiliation(selectedMember)) && selectedMember.fechaNacimiento) {
+      const ageCheck = isAgeEligibleForClub(selectedMember.fechaNacimiento);
+      if (!ageCheck.eligible) {
+        return;
+      }
     }
 
     if (isNaN(parsedMontoUSD) || parsedMontoUSD <= 0) {
@@ -1495,35 +1504,60 @@ export default function AdminPanel({
                 </div>
               )}
 
-              {/* Nota informativa de la activación */}
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900">
-                <p className="font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <span>Activará 30 días continuos de beneficios</span>
-                </p>
-                <p className="text-emerald-700 mt-0.5 pl-5 text-2xs">
-                  Cambiará el estado a <strong className="uppercase">activa</strong>, guardará el cobro de ${parsedMontoUSD.toFixed(2)} USD en la ficha y emitirá el webhook a n8n.
-                </p>
-              </div>
+              {/* Alerta si el socio supera la edad máxima para inscripción inicial */}
+              {(() => {
+                const isFirstAffiliation = tipoCobro === 'afiliacion' || !hasPaidMembershipAffiliation(selectedMember);
+                const modalAgeCheck = selectedMember.fechaNacimiento
+                  ? isAgeEligibleForClub(selectedMember.fechaNacimiento)
+                  : { eligible: true };
+                const isAgeBlocked = isFirstAffiliation && !modalAgeCheck.eligible;
 
-              {/* Botones de acción */}
-              <div className="pt-2 flex items-center justify-end gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={closePaymentModal}
-                  className="px-4 py-2.5 text-xs font-semibold text-neutral-600 hover:text-neutral-900 transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-bold rounded-xl transition-colors shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{isSubmitting ? 'Procesando...' : `Confirmar y Cobrar $${parsedMontoUSD.toFixed(2)} USD`}</span>
-                </button>
-              </div>
+                return (
+                  <>
+                    {isAgeBlocked ? (
+                      <div
+                        role="alert"
+                        className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-900 flex items-start gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold">Inscripción bloqueada por norma de edad (máx. {MAX_CLUB_AGE} años)</p>
+                          <p className="text-rose-700 mt-0.5 text-2xs">{modalAgeCheck.reason}</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900">
+                        <p className="font-semibold flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <span>Activará 30 días continuos de beneficios</span>
+                        </p>
+                        <p className="text-emerald-700 mt-0.5 pl-5 text-2xs">
+                          Cambiará el estado a <strong className="uppercase">activa</strong>, guardará el cobro de ${parsedMontoUSD.toFixed(2)} USD en la ficha y emitirá el webhook a n8n.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Botones de acción */}
+                    <div className="pt-2 flex items-center justify-end gap-3 shrink-0">
+                      <button
+                        type="button"
+                        onClick={closePaymentModal}
+                        className="px-4 py-2.5 text-xs font-semibold text-neutral-600 hover:text-neutral-900 transition-colors cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSubmitting || isAgeBlocked}
+                        className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-bold rounded-xl transition-colors shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>{isSubmitting ? 'Procesando...' : `Confirmar y Cobrar $${parsedMontoUSD.toFixed(2)} USD`}</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </form>
           </div>
         </div>

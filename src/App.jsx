@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   ShieldCheck, 
   CreditCard, 
@@ -37,7 +37,8 @@ import {
   getRenewalWindowStartDate,
   calculateNextExpirationDate,
   formatLocalDate,
-  hasPaidMembershipAffiliation
+  hasPaidMembershipAffiliation,
+  isAgeEligibleForClub
 } from './utils/memberHelpers.js';
 
 export default function App() {
@@ -82,6 +83,11 @@ export default function App() {
   // Notificaciones flotantes tipo Toast
   const [toast, setToast] = useState(null);
 
+  // Referencias para evitar peticiones duplicadas o en bucle al iniciar sesión / refrescar token
+  const loadInFlightRef = useRef({ promise: null, adminAccess: null });
+  const profileInFlightRef = useRef({ uid: null, promise: null });
+  const resolvedUidRef = useRef(null);
+
   // Cargar listado de usuarios (solo Admin)
   const loadUsersList = async () => {
     try {
@@ -106,10 +112,16 @@ export default function App() {
     }
   };
 
-  // Cargar datos reales directamente desde Supabase (socios, pagos [solo Admin], membresias, tasas_cambio)
+  // Cargar datos reales directamente desde Supabase (socios, pagos [solo Admin], membresias, tasas_cambio [solo Admin])
   const loadFromSupabase = async (adminAccess = isAdmin) => {
-    try {
-      setSupabaseStatus('connecting');
+    const normalizedAdmin = Boolean(adminAccess);
+    if (loadInFlightRef.current.promise && loadInFlightRef.current.adminAccess === normalizedAdmin) {
+      return loadInFlightRef.current.promise;
+    }
+
+    const runLoad = async () => {
+      try {
+        setSupabaseStatus('connecting');
 
       // 1. Consultar tabla de socios
       const { data: sociosData, error: sociosError } = await supabase
@@ -229,140 +241,181 @@ export default function App() {
         setMemberships(mappedMem);
       }
 
-      // Cargar tasas oficiales de cambio (USD y EUR) desde public.tasas_cambio
-      try {
-        const { data: tasasData, error: tasasError } = await supabase
-          .from('tasas_cambio')
-          .select('*')
-          .order('fecha', { ascending: false })
-          .limit(10);
+      // Cargar tasas oficiales de cambio (USD y EUR) desde public.tasas_cambio (solo Admin: Caja y Configuración)
+      if (normalizedAdmin) {
+        try {
+          const { data: tasasData, error: tasasError } = await supabase
+            .from('tasas_cambio')
+            .select('*')
+            .order('fecha', { ascending: false })
+            .limit(10);
 
-        if (!tasasError && Array.isArray(tasasData) && tasasData.length > 0) {
-          const latest = tasasData[0];
-          const valUSD = Number(latest.tasa_usd);
-          const valEUR = Number(latest.tasa_eur);
-          if (!isNaN(valUSD) && valUSD > 0) setTasaDolar(valUSD);
-          if (!isNaN(valEUR) && valEUR > 0) setTasaEuro(valEUR);
-          if (latest.fecha) setFechaTasas(latest.fecha);
-          setHistorialTasas(tasasData);
-          console.log('[Supabase] Tasas cargadas exitosamente desde public.tasas_cambio:', {
-            usd: valUSD,
-            eur: valEUR,
-            fecha: latest.fecha,
-            totalRegistros: tasasData.length
-          });
-        } else {
-          console.info('[Supabase] public.tasas_cambio no tiene registros aún o devolvió lista vacía.');
+          if (!tasasError && Array.isArray(tasasData) && tasasData.length > 0) {
+            const latest = tasasData[0];
+            const valUSD = Number(latest.tasa_usd);
+            const valEUR = Number(latest.tasa_eur);
+            if (!isNaN(valUSD) && valUSD > 0) setTasaDolar(valUSD);
+            if (!isNaN(valEUR) && valEUR > 0) setTasaEuro(valEUR);
+            if (latest.fecha) setFechaTasas(latest.fecha);
+            setHistorialTasas(tasasData);
+            console.log('[Supabase] Tasas cargadas exitosamente desde public.tasas_cambio:', {
+              usd: valUSD,
+              eur: valEUR,
+              fecha: latest.fecha,
+              totalRegistros: tasasData.length
+            });
+          } else {
+            console.info('[Supabase] public.tasas_cambio no tiene registros aún o devolvió lista vacía.');
+          }
+        } catch (e) {
+          console.warn('[Supabase Tasas Exception]', e);
         }
-      } catch (e) {
-        console.warn('[Supabase Tasas Exception]', e);
       }
-    } catch (err) {
-      console.warn('[Supabase] Error conectando a Supabase:', err);
-      setSupabaseStatus('error');
-    } finally {
-      setIsLoading(false);
-    }
+      } catch (err) {
+        console.warn('[Supabase] Error conectando a Supabase:', err);
+        setSupabaseStatus('error');
+      } finally {
+        setIsLoading(false);
+        loadInFlightRef.current = { promise: null, adminAccess: null };
+      }
+    };
+
+    const promise = runLoad();
+    loadInFlightRef.current = { promise, adminAccess: normalizedAdmin };
+    return promise;
   };
 
-  // Resolver perfil y rol del usuario autenticado
-  const resolveUserProfileAndLoad = async (session) => {
+  // Resolver perfil y rol del usuario autenticado (con deduplicación para evitar ráfagas de peticiones)
+  const resolveUserProfileAndLoad = async (session, { force = false } = {}) => {
     if (!session?.user) {
+      resolvedUidRef.current = null;
+      profileInFlightRef.current = { uid: null, promise: null };
       setCurrentUserProfile(null);
       setUsersList([]);
       setAfiliados([]);
+      setTasaDolar(0);
+      setTasaEuro(0);
+      setFechaTasas('');
+      setHistorialTasas([]);
       setAuthLoading(false);
       return;
     }
 
-    const userEmail = (session.user.email || '').trim().toLowerCase();
-    const fallbackNombre = session.user.user_metadata?.nombre || userEmail.split('@')[0] || 'Usuario';
-    const isBootstrapOwner = userEmail === OWNER_BOOTSTRAP_EMAIL.toLowerCase();
-
-    try {
-      const { data: profileByUid, error: uidErr } = await supabase
-        .from('perfiles_usuarios')
-        .select('*')
-        .eq('auth_user_id', session.user.id)
-        .maybeSingle();
-
-      if (uidErr && (uidErr.code === 'PGRST205' || uidErr.code === '42P01' || uidErr.message?.includes('perfiles_usuarios'))) {
-        setPerfilesTableMissing(true);
-        const tempProfile = {
-          id: session.user.id,
-          auth_user_id: session.user.id,
-          email: userEmail,
-          nombre: fallbackNombre,
-          rol: isBootstrapOwner ? 'admin' : 'user',
-          activo: true
-        };
-        setCurrentUserProfile(tempProfile);
+    const uid = session.user.id;
+    if (!force) {
+      if (profileInFlightRef.current.uid === uid && profileInFlightRef.current.promise) {
+        return profileInFlightRef.current.promise;
+      }
+      if (resolvedUidRef.current === uid) {
         setAuthLoading(false);
-        await loadFromSupabase(tempProfile.rol === 'admin');
         return;
       }
+    }
 
-      let resolvedProfile = profileByUid;
+    const runResolve = async () => {
+      const userEmail = (session.user.email || '').trim().toLowerCase();
+      const fallbackNombre = session.user.user_metadata?.nombre || userEmail.split('@')[0] || 'Usuario';
+      const isBootstrapOwner = userEmail === OWNER_BOOTSTRAP_EMAIL.toLowerCase();
 
-      if (!resolvedProfile && userEmail) {
-        const { data: profileByEmail } = await supabase
+      try {
+        const { data: profileByUid, error: uidErr } = await supabase
           .from('perfiles_usuarios')
           .select('*')
-          .ilike('email', userEmail)
+          .eq('auth_user_id', uid)
           .maybeSingle();
-        resolvedProfile = profileByEmail || null;
-      }
 
-      if (!resolvedProfile) {
-        resolvedProfile = {
-          id: session.user.id,
-          auth_user_id: session.user.id,
+        if (uidErr && (uidErr.code === 'PGRST205' || uidErr.code === '42P01' || uidErr.message?.includes('perfiles_usuarios'))) {
+          setPerfilesTableMissing(true);
+          const tempProfile = {
+            id: uid,
+            auth_user_id: uid,
+            email: userEmail,
+            nombre: fallbackNombre,
+            rol: isBootstrapOwner ? 'admin' : 'user',
+            activo: true
+          };
+          resolvedUidRef.current = uid;
+          setCurrentUserProfile(tempProfile);
+          setAuthLoading(false);
+          await loadFromSupabase(tempProfile.rol === 'admin');
+          return;
+        }
+
+        let resolvedProfile = profileByUid;
+
+        if (!resolvedProfile && userEmail) {
+          const { data: profileByEmail } = await supabase
+            .from('perfiles_usuarios')
+            .select('*')
+            .ilike('email', userEmail)
+            .maybeSingle();
+          resolvedProfile = profileByEmail || null;
+        }
+
+        if (!resolvedProfile) {
+          resolvedProfile = {
+            id: uid,
+            auth_user_id: uid,
+            email: userEmail,
+            nombre: fallbackNombre,
+            rol: isBootstrapOwner ? 'admin' : 'user',
+            activo: true
+          };
+        }
+
+        resolvedUidRef.current = uid;
+        setPerfilesTableMissing(false);
+        setCurrentUserProfile(resolvedProfile);
+        setAuthLoading(false);
+
+        if (resolvedProfile.activo !== false) {
+          const adminAccess = resolvedProfile.rol === 'admin';
+          await loadFromSupabase(adminAccess);
+          if (adminAccess) {
+            await loadUsersList();
+          } else {
+            setUsersList([]);
+          }
+        }
+      } catch (err) {
+        console.warn('[Supabase Auth Profile Exception]', err);
+        const safeProfile = {
+          id: uid,
+          auth_user_id: uid,
           email: userEmail,
           nombre: fallbackNombre,
           rol: isBootstrapOwner ? 'admin' : 'user',
           activo: true
         };
-      }
-
-      setPerfilesTableMissing(false);
-      setCurrentUserProfile(resolvedProfile);
-      setAuthLoading(false);
-
-      if (resolvedProfile.activo !== false) {
-        const adminAccess = resolvedProfile.rol === 'admin';
-        await loadFromSupabase(adminAccess);
-        if (adminAccess) {
-          await loadUsersList();
-        } else {
-          setUsersList([]);
+        resolvedUidRef.current = uid;
+        setCurrentUserProfile(safeProfile);
+        setAuthLoading(false);
+        await loadFromSupabase(safeProfile.rol === 'admin');
+      } finally {
+        if (profileInFlightRef.current.uid === uid) {
+          profileInFlightRef.current = { uid: null, promise: null };
         }
       }
-    } catch (err) {
-      console.warn('[Supabase Auth Profile Exception]', err);
-      const safeProfile = {
-        id: session.user.id,
-        auth_user_id: session.user.id,
-        email: userEmail,
-        nombre: fallbackNombre,
-        rol: isBootstrapOwner ? 'admin' : 'user',
-        activo: true
-      };
-      setCurrentUserProfile(safeProfile);
-      setAuthLoading(false);
-      await loadFromSupabase(safeProfile.rol === 'admin');
-    }
+    };
+
+    const promise = runResolve();
+    profileInFlightRef.current = { uid, promise };
+    return promise;
   };
 
   useEffect(() => {
     let mounted = true;
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       setAuthSession(session || null);
+      if (event === 'TOKEN_REFRESHED' && session?.user?.id && resolvedUidRef.current === session.user.id) {
+        return;
+      }
       resolveUserProfileAndLoad(session || null);
     });
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
       if (!mounted) return;
       setAuthSession(session || null);
       resolveUserProfileAndLoad(session || null);
@@ -381,31 +434,49 @@ export default function App() {
     }
   }, [isAdmin, activeTab]);
 
-  // Suscripción en tiempo real activa únicamente con sesión autenticada
+  // Suscripción en tiempo real activa únicamente cuando sesión y perfil están listos
   useEffect(() => {
-    if (!authSession?.user || currentUserProfile?.activo === false) return;
+    if (!authSession?.user || !currentUserProfile || currentUserProfile.activo === false) return;
 
-    const adminAccess = currentUserProfile?.rol === 'admin';
-    const realTimeChannel = supabase
-      .channel('db-realtime-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'socios' }, () => {
+    const adminAccess = currentUserProfile.rol === 'admin';
+    const currentEmail = (currentUserProfile.email || '').toLowerCase();
+    let syncTimer = null;
+
+    const scheduleSync = () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
         loadFromSupabase(adminAccess);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos' }, () => {
-        if (adminAccess) loadFromSupabase(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasas_cambio' }, () => {
-        loadFromSupabase(adminAccess);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles_usuarios' }, () => {
-        resolveUserProfileAndLoad(authSession);
-      })
-      .subscribe();
+      }, 300);
+    };
+
+    let realTimeChannel = supabase
+      .channel(`db-realtime-sync-${authSession.user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'socios' }, scheduleSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles_usuarios' }, (payload) => {
+        const changedUid = payload.new?.auth_user_id || payload.old?.auth_user_id;
+        const changedEmail = (payload.new?.email || payload.old?.email || '').toLowerCase();
+        if (changedUid === authSession.user.id || (currentEmail && changedEmail === currentEmail)) {
+          resolveUserProfileAndLoad(authSession, { force: true });
+        } else if (adminAccess) {
+          loadUsersList();
+        }
+      });
+
+    if (adminAccess) {
+      realTimeChannel = realTimeChannel
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos' }, scheduleSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tasas_cambio' }, () => {
+          handleRefreshTasas(false);
+        });
+    }
+
+    realTimeChannel.subscribe();
 
     return () => {
+      if (syncTimer) clearTimeout(syncTimer);
       supabase.removeChannel(realTimeChannel);
     };
-  }, [authSession?.user?.id, currentUserProfile?.rol, currentUserProfile?.activo]);
+  }, [authSession?.user?.id, currentUserProfile?.rol, currentUserProfile?.activo, currentUserProfile?.email]);
 
   // Función para sincronizar un socio en Supabase (solo Admin)
   const syncSocioToSupabase = async (member) => {
@@ -504,6 +575,7 @@ export default function App() {
   };
 
   const handleRefreshTasas = async (showToast = true) => {
+    if (!isAdmin) return;
     try {
       const { data: tasasData, error: tasasError } = await supabase
         .from('tasas_cambio')
@@ -670,6 +742,22 @@ export default function App() {
         message: `El socio ${existing.nombreNino} (${existing.codigo}) ya pagó su cuota de afiliación inicial. Solo corresponde el cobro de Renovación Mensual.`
       });
       return;
+    }
+
+    // Validación 2.5: La inscripción inicial aplica únicamente para niños hasta 12 años
+    if (
+      (details.tipoCobro === 'afiliacion' || !hasPaidMembershipAffiliation(existing)) &&
+      existing.fechaNacimiento
+    ) {
+      const ageCheck = isAgeEligibleForClub(existing.fechaNacimiento);
+      if (!ageCheck.eligible) {
+        setToast({
+          type: 'error',
+          title: 'Edad fuera de norma (máx. 12 años)',
+          message: `${existing.nombreNino} no cumple la norma de inscripción: ${ageCheck.reason}`
+        });
+        return;
+      }
     }
 
     // Validación 3: Verificación en tiempo real contra Supabase para evitar cobros duplicados entre terminales
@@ -959,6 +1047,20 @@ export default function App() {
         message: 'Tu cuenta con rol User no tiene permisos para crear o editar fichas.'
       });
       return;
+    }
+
+    const existingMember = afiliados.find((item) => item.id === member.id);
+    const birthDateChanged = !isNew && existingMember && member.fechaNacimiento !== existingMember.fechaNacimiento;
+    if (isNew || birthDateChanged) {
+      const ageCheck = isAgeEligibleForClub(member.fechaNacimiento);
+      if (!ageCheck.eligible) {
+        setToast({
+          type: 'error',
+          title: 'Edad fuera de norma (máx. 12 años)',
+          message: ageCheck.reason
+        });
+        return;
+      }
     }
     const isValidUUID = member.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(member.id);
     const finalizedMember = {
@@ -1257,7 +1359,7 @@ export default function App() {
   }
 
   if (!authSession) {
-    return <LoginScreen onAuthSuccess={(session) => setAuthSession(session)} />;
+    return <LoginScreen />;
   }
 
   if (currentUserProfile && currentUserProfile.activo === false) {

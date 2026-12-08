@@ -41,7 +41,10 @@ AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.perfiles_usuarios
-    WHERE auth_user_id = auth.uid()
+    WHERE (
+      auth_user_id = auth.uid()
+      OR LOWER(email) = LOWER(COALESCE(auth.jwt()->>'email', ''))
+    )
       AND rol = 'admin'
       AND activo = true
   );
@@ -57,7 +60,10 @@ AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.perfiles_usuarios
-    WHERE auth_user_id = auth.uid()
+    WHERE (
+      auth_user_id = auth.uid()
+      OR LOWER(email) = LOWER(COALESCE(auth.jwt()->>'email', ''))
+    )
       AND activo = true
   );
 $$;
